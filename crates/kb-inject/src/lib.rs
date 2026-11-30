@@ -1,4 +1,4 @@
-//! 文本注入（P2c-2）：把识别结果打进当前焦点窗口。
+//! 文本注入（P2c-2 / P3）：把识别结果打进当前焦点窗口。
 //!
 //! 策略：
 //!
@@ -10,10 +10,31 @@
 //! 上位机进程处于 Low 完整性（受限终端/沙箱），目标 Notepad 是 Medium；
 //! High/Medium 下 `SendInput` 实测正常。**启动上位机的终端完整性不能低于目标窗口。**
 //!
+//! 2026-11-19 Phase 1：按 ADR-022 拆出 `backend` / `focus` / `state` / `diff` /
+//! `controller` 子模块，新增 [`InjectionActor`]（独立线程、Final-only、禁止
+//! `SetForegroundWindow`）。同步 [`Injector`] 保留给 `kb-app` 过渡期使用，行为同步
+//! 改为「焦点丢失就报错，不切前台」。
+//!
 //! 平台实现集中在 [`win`]；非 Windows 平台返回 `ok=false` 的明确错误。
+
+mod backend;
+mod controller;
+mod diff;
+mod focus;
+mod state;
 
 #[cfg(windows)]
 mod win;
+
+pub use backend::{FocusProbe, InjectBackend, InjectConfig};
+#[cfg(windows)]
+pub use backend::Win32Backend;
+pub use controller::{
+    EnqueueError, InjectedEvent, InjectionActor, InjectionEvent, InjectionHandle, InjectionMsg,
+    QUEUE_CAPACITY,
+};pub use diff::{common_prefix_len, plan as plan_revision, Revision};
+pub use focus::{FocusCheck, FocusReject};
+pub use state::{InjectionPhase, InjectionStatus};
 
 /// Phase 0 探针模式：单独验证 SendInput / 剪贴板，不经过 Tauri。
 #[cfg(windows)]
@@ -136,7 +157,7 @@ pub enum InjectPlan {
 /// 2026-11-18 Phase 0 复验：之前“SendInput 静默成功但不落字”是
 /// **Low 完整性 → Medium Notepad 的 UIPI 拦截**，不是 Unicode 写法问题；
 /// High/Medium 下 `SendInput` 实测 38/38、文字完整落入 RichEdit。
-/// 因此恢复 SendInput 主路径；UIPI 由 `win::inject` 预检并明确报错。
+/// 因此恢复 SendInput 主路径；UIPI 由 `win::inject_at` 预检并明确报错。
 pub fn plan(mode: InjectMode, chars: usize) -> InjectPlan {
     match mode {
         InjectMode::Off => InjectPlan::Off,
@@ -147,13 +168,17 @@ pub fn plan(mode: InjectMode, chars: usize) -> InjectPlan {
     }
 }
 
-/// 注入器配置。
+/// 同步注入器（过渡期 API）。
+///
+/// 新代码应优先使用 [`InjectionActor`]：它把注入移出调用方线程、串行处理并
+/// 拒绝自动切前台。`Injector` 保留给 `kb-app` 现有同步链路，行为已同步为
+/// 「焦点丢失就报错」，不再 `SetForegroundWindow`。
 #[derive(Debug, Clone)]
 pub struct Injector {
     per_char_ms: u32,
     focus_guard: bool,
-    /// PTT 开始时的前台窗口句柄（`GetForegroundWindow`）；识别结果回来时优先回到它。
-    /// 0 / `None` 表示未捕获，按注入当刻的前台窗口处理。
+    /// PTT 开始时的前台窗口句柄（`GetForegroundWindow`），仅用于判断「是否焦点丢失」。
+    /// `0` / `None` 表示未捕获。
     target: Option<isize>,
 }
 
@@ -191,9 +216,7 @@ impl Injector {
 
     /// PTT 按下（`AUDIO_CTL ev=0`）时调用：记住此时的前台窗口。
     ///
-    /// 识别结果通常在松手后 1–3 s 才回来；用户可能已经点回上位机看结果，
-    /// 此时直接 `SendInput` 会把文字打进上位机自己。记住目标窗口后，注入前会
-    /// 优先切回它（见 `win::resolve_target`）。
+    /// 只用于「焦点是否丢失」的判定与错误文案；注入**不会**切回它。
     pub fn begin_segment(&mut self) {
         #[cfg(windows)]
         {
@@ -222,13 +245,22 @@ impl Injector {
 
         #[cfg(windows)]
         {
-            win::inject(
-                text,
-                plan,
-                self.per_char_ms,
-                self.focus_guard,
-                self.target,
-            )
+            let config = InjectConfig {
+                per_char_ms: self.per_char_ms,
+                focus_guard: self.focus_guard,
+            };
+            let mut backend = Win32Backend::new(config);
+            let current = backend.foreground();
+            match focus::check(current, self.target, &mut backend) {
+                FocusCheck::Rejected(reject) => {
+                    let message = focus::describe(&reject);
+                    // 焦点拒绝发生在敲字之前，`win::inject_at` 的日志不会出现；
+                    // 这里单独打一行，方便真机手工验收时在控制台确认走的是新逻辑。
+                    eprintln!("[inject] rejected (0 chars): {message}");
+                    InjectOutcome::failure("none", chars, message)
+                }
+                FocusCheck::Ready { target, .. } => backend.inject(text, plan, target),
+            }
         }
         #[cfg(not(windows))]
         {
@@ -290,5 +322,12 @@ mod tests {
         // 不真正注入：off 模式在计数后返回。
         let outcome = injector.inject("你好ab", InjectMode::Off);
         assert_eq!(outcome.chars, 4);
+    }
+
+    #[test]
+    fn per_char_ms_is_configurable() {
+        let injector = Injector::new().with_per_char_ms(0);
+        assert_eq!(injector.per_char_ms(), 0);
+        assert!(injector.focus_guard());
     }
 }

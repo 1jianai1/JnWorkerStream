@@ -30,8 +30,25 @@ pub const TYPE_AUDIO_CTL: u8 = 0x02;
 /// 回环测试帧（双向）。
 pub const TYPE_TEST_DATA: u8 = 0x60;
 
+/// 按键配置请求（主机 → 设备），payload = `kb_msg_hdr_t + body`。
+pub const TYPE_KB_CFG_REQ: u8 = 0x10;
+/// 按键配置响应（设备 → 主机），`seq` 与请求相同、`flags=0`。
+pub const TYPE_KB_CFG_RSP: u8 = 0x11;
+/// 行为按键事件（设备 → 主机），payload = `kb_event_t`(8 B)，不套消息头。
+pub const TYPE_KB_EVENT: u8 = 0x12;
+/// 行为事件确认（主机 → 设备），payload = `ack_seq`(u16 LE，2 B)。
+pub const TYPE_KB_EVENT_ACK: u8 = 0x13;
+
 /// 解析器认识的帧类型；其余类型整帧消费后只计 `unknown_type`。
-pub const KNOWN_TYPES: [u8; 3] = [TYPE_AUDIO_DATA, TYPE_AUDIO_CTL, TYPE_TEST_DATA];
+pub const KNOWN_TYPES: [u8; 7] = [
+    TYPE_AUDIO_DATA,
+    TYPE_AUDIO_CTL,
+    TYPE_TEST_DATA,
+    TYPE_KB_CFG_REQ,
+    TYPE_KB_CFG_RSP,
+    TYPE_KB_EVENT,
+    TYPE_KB_EVENT_ACK,
+];
 
 /// 帧头 `flags`：需要 ACK。
 pub const FRAME_FLAG_ACK: u8 = 0x01;
@@ -131,6 +148,10 @@ pub fn type_name(ty: u8) -> Option<&'static str> {
         TYPE_AUDIO_DATA => Some("AUDIO_DATA"),
         TYPE_AUDIO_CTL => Some("AUDIO_CTL"),
         TYPE_TEST_DATA => Some("TEST_DATA"),
+        TYPE_KB_CFG_REQ => Some("KB_CFG_REQ"),
+        TYPE_KB_CFG_RSP => Some("KB_CFG_RSP"),
+        TYPE_KB_EVENT => Some("KB_EVENT"),
+        TYPE_KB_EVENT_ACK => Some("KB_EVENT_ACK"),
         _ => None,
     }
 }
@@ -249,5 +270,48 @@ mod tests {
         let mut parser = FrameParser::new(MAX_PAYLOAD);
         let frames = parser.feed(&raw);
         assert_eq!(frames[0].data(), &[21, 22, 23, 24, 25, 26, 27, 28]);
+    }
+
+    #[test]
+    fn kb_types_are_known_and_roundtrip() {
+        for ty in [
+            TYPE_KB_CFG_REQ,
+            TYPE_KB_CFG_RSP,
+            TYPE_KB_EVENT,
+            TYPE_KB_EVENT_ACK,
+        ] {
+            assert!(is_known_type(ty), "type 0x{ty:02X} 应已注册");
+            assert!(type_name(ty).is_some());
+        }
+        assert!(!is_known_type(0x14), "0x14 仍是未知类型");
+
+        // 行为事件：8 B payload，直接是 kb_event_t。
+        let event = [1u8, 13, 7, 0, 0x64, 0, 0, 0];
+        let raw = build_frame(TYPE_KB_EVENT, FRAME_FLAG_ACK, 0x002A, &event).unwrap();
+        let mut parser = FrameParser::new(MAX_PAYLOAD);
+        let frames = parser.feed(&raw);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].ty, TYPE_KB_EVENT);
+        assert_eq!(frames[0].seq, 0x002A);
+        assert_eq!(frames[0].payload, event);
+        assert_eq!(parser.stats().unknown_type, 0);
+
+        // 配置请求：kb_msg_hdr_t + body。
+        let payload = [1u8, 1, 2, 0, 0x0D, 0, 0x5C, 0];
+        let raw = build_frame(TYPE_KB_CFG_REQ, FRAME_FLAG_ACK, 0x1234, &payload).unwrap();
+        let frames = FrameParser::default().feed(&raw);
+        assert_eq!(frames[0].ty, TYPE_KB_CFG_REQ);
+        assert_eq!(frames[0].payload, payload);
+    }
+
+    #[test]
+    fn kb_type_with_wrong_crc_is_dropped() {
+        let mut raw = build_frame(TYPE_KB_EVENT, 0, 1, &[0u8; 8]).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xFF;
+        let mut parser = FrameParser::new(MAX_PAYLOAD);
+        assert!(parser.feed(&raw).is_empty());
+        assert_eq!(parser.stats().crc_err, 1);
+        assert_eq!(parser.stats().unknown_type, 0);
     }
 }

@@ -1,15 +1,19 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/kb-action",
     "crates/kb-app",
     "crates/kb-audio",
     "crates/kb-check",
     "crates/kb-config",
+    "crates/kb-devcfg",
     "crates/kb-inject",
+    "crates/kb-profile",
     "crates/kb-protocol",
     "crates/kb-sidecar",
     "crates/kb-transport",
     "crates/kb-voice",
+    "crates/kbctl",
     "src-tauri",
 ]
 

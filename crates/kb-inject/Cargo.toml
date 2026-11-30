@@ -3,6 +3,7 @@ name = "kb-inject"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "JnWorkerStream text injection: SendInput / clipboard (P2c-2)"
+description = "JnWorkerStream text injection: SendInput / clipboard, Final-only Injection Actor (P2c-2/P3)"
 
 [dependencies]
+tokio = { version = "1", default-features = false, features = ["sync"] }

@@ -12,7 +12,8 @@
     "resizeAudioSide": "调整音频副栏宽度（拖动 / 方向键，双击复位）",
     "resizeKeyPanel": "调整属性面板宽度（拖动 / 方向键，双击复位）"
   },
-  "nav": {    "section": {
+  "nav": {
+    "section": {
       "run": "运行",
       "config": "配置",
       "later": "后续阶段"
@@ -117,7 +118,6 @@
       "sim": "模拟",
       "usb": "USB CDC",
       "usbDevice": "USB 设备",
-      "usb": "USB CDC",
       "network": "TCP/UDP",
       "g24": "2.4G",
       "port": "串口",
@@ -266,6 +266,9 @@
       "eyebrow": "VOICE / ASR",
       "enable": "启用语音",
       "disable": "停用语音",
+      "enabling": "正在启动…",
+      "enablingTitle": "正在启动语音链路",
+      "enablingText": "首次启用要拉起 ASR sidecar 并加载模型（约 3–10 秒，慢盘可能更久）。启动完成前按钮会保持禁用，请勿重复点击。",
       "simulatePtt": "模拟一次按键",
       "cancel": "取消识别",
       "retry": "重试识别",
@@ -331,12 +334,17 @@
   },
   "keys": {
     "title": "键位配置",
-    "subtitle": "选键 → 配属性 → 按一次「配置」。设备宏在设备侧执行，上位机只处理非键盘动作。",
+    "subtitle": "键帽显示设备当前配置；先看语义，再在右栏改。点「应用」同时写入本地 profile 与设备。",
     "legend": {
       "deviceMacro": "设备宏",
       "host": "上位机",
       "unconfigured": "未配置",
-      "conflict": "冲突"
+      "conflict": "冲突",
+      "passthrough": "直通",
+      "macro": "宏",
+      "action": "上位机",
+      "local": "本机",
+      "none": "未配置"
     },
     "stage": {
       "title": "键位舞台",
@@ -348,7 +356,26 @@
       "loading": "正在加载 3D 舞台…",
       "hint": "点击键帽选择；方向键移动，Esc 取消。",
       "resetView": "重置视角",
-      "silkscreenPending": "丝印待确认，暂显示 K0–K15"
+      "pull": "从设备读取",
+      "silkscreenPending": "17 键 + EC11 · 已按 KEYMAP 名字映射",
+      "display": "显示",
+      "compact": "简洁",
+      "detailed": "详细",
+      "view": "视图",
+      "viewDraft": "草稿",
+      "viewDevice": "设备",
+      "filter": "筛选",
+      "encoder": "编码器",
+      "uncalibratedTitle": "键位映射待标定",
+      "uncalibratedText": "上位机已按固件 KEYMAP 名字反查槽位（物理 KEY0→slot 6、KEY11→slot 12…），仍需在真机上逐键核对一次。",
+      "profileError": "本地 profile 读取失败",
+      "liveHint": "实时反馈仅上位机键",
+      "confirmLayout": "确认当前映射",
+      "keymapMismatchTitle": "键位映射与设备不一致",
+      "keymapMismatchText": "共 {count} 处：{key}（slot {slot}）本地期望 {expected}，设备返回 {actual}。请先核对 keymap.h。",
+      "keymapOk": "映射已核对",
+      "keymapMismatchShort": "映射不一致 · {count} 处",
+      "keymapUnknown": "映射待设备确认"
     },
     "panel": {
       "emptyTitle": "从左侧选择一个按键",
@@ -366,7 +393,10 @@
         "deviceMacroDesc": "宏保存在设备，按键时由设备执行。",
         "host": "上位机接管",
         "hostDesc": "设备只上报按键，由上位机执行动作。",
-        "managedHint": "被接管的键不会同时发送 HID，避免多打出字符。"
+        "managedHint": "被接管的键不会同时发送 HID；设备路由固定“按下”触发。",
+        "none": "无",
+        "noneDesc": "清除该槽，不输出任何内容。",
+        "noneHint": "该键会写入 CLEAR（mode=0），按下无反应。"
       },
       "content": {
         "title": "内容"
@@ -390,18 +420,23 @@
         "pressKey": "按下按键",
         "captureHint": "点击后直接按键盘录制，支持组合键",
         "recordSequence": "录制宏",
-        "hold": "按住",
         "delay": "延时",
         "addStep": "添加步骤",
         "addDelay": "添加延时",
         "removeStep": "删除步骤",
         "total": "合计",
-        "bytes": "编码后 {bytes} / 200 B",
-        "overLimit": "宏超过 200 B，无法下发。",
         "preview": "时间轴预览",
         "delayStep": "延时 {ms} ms",
         "keysStep": "{keys} · 按住 {hold} ms",
-        "empty": "还没有步骤。添加按键或延时。"
+        "empty": "还没有步骤。添加按键或延时。",
+        "fixedHold": "固定 20 ms",
+        "fixedHoldHint": "固件每步按键保持 20 ms，不可配置。",
+        "steps": "{count}/{max} 步",
+        "stepLimit": "宏最多 8 步。",
+        "report": "报告类型",
+        "reportKeyboard": "键盘",
+        "reportConsumer": "消费键",
+        "consumerUsage": "消费 usage"
       },
       "action": {
         "title": "上位机动作",
@@ -420,29 +455,32 @@
         "browse": "浏览…",
         "pathMissing": "路径不存在或不可访问。",
         "targetRequired": "请填写目标路径。",
-        "confirmImport": "导入为动作"
+        "confirmImport": "导入为动作",
+        "name": "键帽名称",
+        "namePlaceholder": "可选，例如：VS Code"
       },
       "trigger": {
         "title": "触发方式",
-        "tap": "单击",
-        "double": "双击",
-        "long": "长按",
-        "repeat": "按住重复",
-        "hint": "触发方式只影响上位机动作的执行时机；设备宏内部自带时序。",
-        "deviceOnly": "设备路由固定单击，触发方式仅在“上位机接管”时可用。"
+        "hint": "仅上位机动作可额外监听松开；设备宏固定按下触发。",
+        "deviceOnly": "设备路由固定“按下”，只有上位机接管可选“按下 + 松开”。",
+        "press": "按下",
+        "pressRelease": "按下 + 松开"
       },
       "hints": {
         "title": "提示",
         "conflictHostMacro": "该键仍保留设备宏步骤，但路由已改为上位机。请清空宏或改回设备宏。",
         "offline": "设备离线：本次只会保存到本机，连接恢复后提示下发。",
-        "overLimit": "宏编码超过 200 B，无法下发。",
         "unsaved": "{key} 有 {count} 项未保存修改。",
         "unsavedAll": "切换按键不会丢失草稿；可以逐个配置后再统一写入。",
-        "readOnly": "演示模式下只读。"
+        "readOnly": "演示模式下只读。",
+        "stepLimit": "宏最多 8 步。",
+        "stepRequired": "至少需要一步按键。",
+        "usageRequired": "该步还没有捕获按键。",
+        "overLimit": "宏总延时超过 10 秒。"
       },
       "footer": {
         "test": "测试",
-        "apply": "配置",
+        "apply": "应用",
         "saving": "正在写入…",
         "offlineApply": "仅保存本机",
         "target": "将写入：{target}",
@@ -451,7 +489,38 @@
         "clean": "与已保存配置一致",
         "appliedAt": "设备已生效 · {time}",
         "savedAt": "本机已保存 · {time}",
-        "pending": "有 {count} 项配置待下发"
+        "pending": "有 {count} 项配置待下发",
+        "mtuLow": "MTU 不足，仅保存本机"
+      },
+      "slotTag": "slot {slot}",
+      "local": {
+        "title": "本机功能（只读）",
+        "text": "该槽由固件自己处理（当前是 PTT），上位机不能覆盖。",
+        "badge": "本机功能",
+        "readOnly": "本机功能 · 只读"
+      },
+      "device": {
+        "title": "设备现状",
+        "mode": {
+          "none": "无",
+          "hid": "HID",
+          "host": "上位机",
+          "local": "本机",
+          "unknown": "未知"
+        },
+        "trigger": "触发",
+        "steps": "步数",
+        "actionId": "action_id",
+        "unknown": "未读取",
+        "notPulled": "尚未从设备读取这个槽位。",
+        "needsHostHint": "上位机不在线时，该键按了完全没反应（固件不退回 HID）。",
+        "keymap": "KEYMAP"
+      },
+      "diff": {
+        "title": "本地与设备",
+        "text": "本地：{local} · 设备：{device}",
+        "dirty": "本地有未保存修改",
+        "mismatch": "设备与本地不一致"
       }
     },
     "capture": {
@@ -473,12 +542,54 @@
       "done": "完成"
     },
     "toast": {
-      "appliedTitle": "已配置并生效",      "appliedText": "{key} 已写入{target}，双读回比对一致。",
+      "appliedTitle": "已配置并生效",
+      "appliedText": "{key} 已写入{target}，双读回比对一致。",
+      "queuedTitle": "已下发，等待设备确认",
+      "queuedText": "{key} 的 SET → COMMIT → 回读结果会写入日志；失败会单独提示。",
       "savedLocalTitle": "已保存到本机",
       "savedLocalText": "设备离线，连接恢复后请确认下发。",
       "testTitle": "测试完成",
       "testText": "已执行 {key} 的测试动作（Mock，未连接设备）。",
-      "discarded": "已放弃未保存修改。"
+      "discarded": "已放弃未保存修改。",
+      "failedTitle": "保存失败",
+      "failedText": "{key} 未能写入本地 profile：{detail}"
+    },
+    "display": {
+      "category": {
+        "none": "未配置",
+        "passthrough": "直通",
+        "macro": "设备宏",
+        "action": "上位机",
+        "local": "本机",
+        "unknown": "未知模式"
+      },
+      "sub": {
+        "passthrough": "直通",
+        "macro": "宏 · {count} 步",
+        "action": "上位机",
+        "local": "只读"
+      },
+      "macroSteps": "宏 · {count} 步",
+      "refMissing": "引用缺失",
+      "refMissingSub": "ID {id}",
+      "refMissingHint": "设备绑定了 action_id={id}，但本地没有对应动作定义。",
+      "dirtyHint": "有未保存修改",
+      "triggerCount": "步数 {count}",
+      "badge": {
+        "dirty": "未保存",
+        "mismatch": "与设备不一致",
+        "refMissing": "引用缺失"
+      }
+    },
+    "filter": {
+      "all": "全部",
+      "none": "未配置",
+      "passthrough": "直通",
+      "macro": "宏",
+      "action": "上位机",
+      "local": "本机",
+      "mismatch": "与设备不一致",
+      "refMissing": "引用缺失"
     }
   },
   "settings": {

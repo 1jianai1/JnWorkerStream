@@ -13,6 +13,7 @@ import type {
   VoiceState,
 } from "../lib/types";
 import { isLocale, type Locale } from "../lib/i18n-core";
+import { KEY_COUNT } from "../lib/layout";
 import {
   DEFAULT_SETTINGS,
   SETTINGS_KEY,
@@ -73,47 +74,66 @@ const defaultAction: HostAction = {
 
 export function makeDefaultKeyConfig(keyId: number): KeyConfig {
   const base: KeyConfig = {
-    route: "devicePassthrough",
-    report: false,
-    disabled: false,
+    route: "none",
     usage: "",
     modifier: "none",
     macro: [...emptyMacro],
     action: { ...defaultAction },
-    trigger: "tap",
+    trigger: "press",
   };
   if (keyId === 7) {
     return {
       ...base,
+      name: "开发环境",
       route: "deviceMacro",
       macro: [
-        { id: "s1", kind: "keys", keys: "Ctrl+C", usage: 0x06, modifier: 0x01, holdMs: 20, delayMs: 0 },
-        { id: "s2", kind: "keys", keys: "Ctrl+V", usage: 0x19, modifier: 0x01, holdMs: 20, delayMs: 30 },
+        { id: "s1", kind: "keys", keys: "Ctrl+C", usage: 0x06, modifier: 0x01, delayMs: 0, report: "keyboard" },
+        { id: "s2", kind: "keys", keys: "Ctrl+V", usage: 0x19, modifier: 0x01, delayMs: 30, report: "keyboard" },
       ],
     };
   }
   if (keyId === 9) {
     return {
       ...base,
+      name: "记事本",
       route: "host",
-      action: { kind: "launch", target: "C:\\Windows\\System32\\notepad.exe", args: "", shell: "powershell", timeoutMs: 5000 },
+      action: { kind: "launch", target: "C:\\Windows\\System32\\notepad.exe", args: "", shell: "powershell", timeoutMs: 5000, name: "记事本" },
     };
   }
   if (keyId === 3) {
-    return { ...base, report: true, usage: "0x1D", modifier: "0x01", captureLabel: "Ctrl+Z" };
+    return { ...base, usage: "0x1D", modifier: "0x01", captureLabel: "Ctrl+Z" };
   }
   return base;
 }
 
 function readStoredKeys(): KeyConfig[] {
+  const defaults = () => Array.from({ length: KEY_COUNT }, (_, index) => makeDefaultKeyConfig(index));
   try {
     const raw = localStorage.getItem(KEYS_KEY);
-    if (!raw) return Array.from({ length: 16 }, (_, index) => makeDefaultKeyConfig(index));
-    const parsed = JSON.parse(raw) as KeyConfig[];
-    if (!Array.isArray(parsed) || parsed.length !== 16) throw new Error("bad keys");
-    return parsed;
+    if (!raw) return defaults();
+    const parsed = JSON.parse(raw) as Array<Partial<KeyConfig>>;
+    if (!Array.isArray(parsed)) throw new Error("bad keys");
+    // 兼容 P1 老数据：`tap/double/long/repeat` 收敛为 `press`，缺字段用默认值补齐。
+    const configs: KeyConfig[] = [];
+    for (let index = 0; index < KEY_COUNT; index += 1) {
+      const stored = parsed[index];
+      if (!stored || typeof stored !== "object") {
+        configs.push(makeDefaultKeyConfig(index));
+        continue;
+      }
+      const base = makeDefaultKeyConfig(index);
+      configs.push({
+        ...base,
+        ...stored,
+        route: stored.route ?? base.route,
+        trigger: stored.trigger === "pressRelease" ? "pressRelease" : "press",
+        macro: (stored.macro ?? base.macro).map((step) => ({ ...step, report: step.report ?? "keyboard" })),
+        action: { ...base.action, ...(stored.action ?? {}) },
+      });
+    }
+    return configs;
   } catch {
-    return Array.from({ length: 16 }, (_, index) => makeDefaultKeyConfig(index));
+    return defaults();
   }
 }
 
@@ -174,7 +194,7 @@ function seedLogs(count: number, _scenario: Scenario): LogEntry[] {
       params = { schema: 1 };
     } else if (domain === "key") {
       textKey = "mock.log.cfgApplied";
-      params = { key: `K${position % 16}`, target: "device" };
+      params = { key: `K${position % KEY_COUNT}`, target: "device" };
     }
     entries.push({
       at_ms: now - (count - index) * 137,
@@ -331,6 +351,7 @@ export function buildInitialState(scenario: Scenario): { state: AppState; issue:
     device_online: link.state === "connected" && scenario !== "offline",
     pending_push: scenario === "offline" ? 1 : 0,
     configs: readStoredKeys(),
+    profile: { calibrated: true },
     last_applied_at_ms: link.state === "connected" ? Date.now() - 8 * 60 * 1000 : undefined,
     last_target: link.state === "connected" ? "both" : undefined,
   };

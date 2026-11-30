@@ -5,6 +5,7 @@ import type {
   DeepPartial,
   InjectMode,
   KeyConfig,
+  KeyPressEvent,
   LogDomain,
   LogEntry,
   LogLevel,
@@ -42,6 +43,8 @@ export class MockBackend implements Backend {
   private connectTimer?: number;
   private voiceElapsedTimer?: number;
   private voiceTimers: number[] = [];
+  /** 语音启动代次：启动期间被停用时，让迟到的「已启用」作废。 */
+  private voiceStartSeq = 0;
   private tick = 0;
   private failNext: boolean;
 
@@ -255,11 +258,19 @@ export class MockBackend implements Backend {
 
   setVoiceEnabled = async (enabled: boolean): Promise<void> => {
     if (!enabled) {
+      this.voiceStartSeq += 1;
       this.clearVoiceTimers();
-      this.commit({ voice: { ...this.state.voice, enabled: false, phase: "idle", queue_depth: 0 } });
+      this.commit({ voice: { ...this.state.voice, enabled: false, pending: false, phase: "idle", queue_depth: 0 } });
       return;
     }
-    this.commit({ voice: { ...this.state.voice, enabled: true } });
+    if (this.state.voice.enabled || this.state.voice.pending) return;
+    // Mock 里同样走「启动中 → 已启用」，让 UI 的禁用/转圈状态可被冒烟测试覆盖。
+    this.voiceStartSeq += 1;
+    const seq = this.voiceStartSeq;
+    this.commit({ voice: { ...this.state.voice, pending: true } });
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 600));
+    if (seq !== this.voiceStartSeq) return;
+    this.commit({ voice: { ...this.state.voice, pending: false, enabled: true } });
   };
 
   setInjectMode = async (mode: InjectMode): Promise<void> => {
@@ -365,7 +376,7 @@ export class MockBackend implements Backend {
     this.voiceTimers.push(window.setTimeout(() => this.finishVoice(this.state.voice.seg_id ?? 42), 1200));
   };
 
-  applyKey = async (keyId: number, config: KeyConfig): Promise<ApplyResult> => {
+  applyKey = async (slot: number, keyId: number, config: KeyConfig): Promise<ApplyResult> => {
     const target = config.route === "host" ? "host" : "both";
     const configs = [...this.state.keys.configs];
     configs[keyId] = config;
@@ -384,7 +395,28 @@ export class MockBackend implements Backend {
     if (online) {
       this.addLog("info", "key", "mock.log.cfgApplied", { key: `K${keyId}`, target });
     }
+    void slot;
     return { target, applied: online, pending };
+  };
+
+  pullKeys = async (): Promise<void> => {
+    this.addLog("info", "key", "Mock 模式没有真实设备；`pullKeys` 只记录一次请求。");
+  };
+
+  /** Mock 没有设备事件：保留订阅契约，方便页面统一接线。 */
+  subscribeKeyEvent = (_listener: (event: KeyPressEvent) => void): (() => void) => () => {};
+
+  confirmLayout = async (): Promise<void> => {
+    this.commit({
+      keys: {
+        ...this.state.keys,
+        profile: {
+          calibrated: true,
+          updated_at_ms: Date.now(),
+        },
+      },
+    });
+    this.addLog("info", "key", "已确认键位映射（Mock）");
   };
 
   private clearVoiceTimers(): void {

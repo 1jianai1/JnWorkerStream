@@ -28,10 +28,11 @@ const VK_V: WORD = 0x56;
 const VK_RETURN: WORD = 0x0D;
 const CF_UNICODETEXT: UINT = 13;
 const GMEM_MOVEABLE: UINT = 0x0002;
-const SW_RESTORE: i32 = 9;
-const PM_NOREMOVE: UINT = 0x0000;
 const SMTO_ABORTIFHUNG: UINT = 0x0002;
+const GWL_STYLE: i32 = -16;
+const ES_PASSWORD: i32 = 0x0020;
 const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
+
 const TOKEN_QUERY: DWORD = 0x0008;
 const TOKEN_INTEGRITY_LEVEL: DWORD = 25;
 
@@ -153,12 +154,8 @@ const _: () = assert!(
 extern "system" {
     fn SendInput(inputs: UINT, out: *const INPUT, size: i32) -> UINT;
     fn GetForegroundWindow() -> HWND;
-    fn SetForegroundWindow(hwnd: HWND) -> BOOL;
-    fn BringWindowToTop(hwnd: HWND) -> BOOL;
-    fn AttachThreadInput(attach: DWORD, attach_to: DWORD, attach_flag: BOOL) -> BOOL;
     fn GetWindowThreadProcessId(hwnd: HWND, process_id: *mut DWORD) -> DWORD;
-    fn ShowWindow(hwnd: HWND, command: i32) -> BOOL;
-    fn IsIconic(hwnd: HWND) -> BOOL;
+    fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
     fn GetWindowTextW(hwnd: HWND, text: *mut u16, max_count: i32) -> i32;
     fn GetWindowTextLengthW(hwnd: HWND) -> i32;
     fn GetClassNameW(hwnd: HWND, text: *mut u16, max_count: i32) -> i32;
@@ -172,7 +169,6 @@ extern "system" {
         timeout: UINT,
         result: *mut usize,
     ) -> isize;
-    fn PeekMessageW(msg: *mut u8, hwnd: HWND, min: UINT, max: UINT, remove: UINT) -> BOOL;
     fn OpenClipboard(owner: HWND) -> BOOL;
     fn CloseClipboard() -> BOOL;
     fn EmptyClipboard() -> BOOL;
@@ -199,7 +195,6 @@ extern "system" {
 extern "system" {
     fn GetLastError() -> u32;
     fn GetCurrentProcessId() -> DWORD;
-    fn GetCurrentThreadId() -> DWORD;
     fn GetCurrentProcess() -> HANDLE;
     fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
     fn CloseHandle(handle: HANDLE) -> BOOL;
@@ -277,7 +272,7 @@ pub(crate) fn foreground_window() -> Option<HWND> {
 }
 
 /// 当前前台窗口是否属于本进程（也就是上位机自己）。
-fn is_own_window(hwnd: HWND) -> bool {
+pub(crate) fn is_own_window(hwnd: HWND) -> bool {
     if hwnd == 0 {
         return false;
     }
@@ -288,7 +283,7 @@ fn is_own_window(hwnd: HWND) -> bool {
     }
 }
 
-fn window_title(hwnd: HWND) -> String {
+pub(crate) fn window_title(hwnd: HWND) -> String {
     if hwnd == 0 {
         return "无".to_string();
     }
@@ -314,6 +309,21 @@ fn window_class(hwnd: HWND) -> String {
         return "（无类名）".to_string();
     }
     String::from_utf16_lossy(&buffer[..written as usize])
+}
+
+/// 是否疑似密码框（best-effort）。
+///
+/// 只覆盖标准 `Edit` 控件（`ES_PASSWORD`）；浏览器、UWP、自绘控件无法可靠识别，
+/// 文档与 UI 都不能承诺「绝不注入密码框」。
+pub(crate) fn is_sensitive(hwnd: HWND) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    if !window_class(hwnd).eq_ignore_ascii_case("Edit") {
+        return false;
+    }
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+    style & ES_PASSWORD != 0
 }
 
 fn process_id(hwnd: HWND) -> u32 {
@@ -747,64 +757,6 @@ fn truncate(value: &str) -> String {
     out
 }
 
-/// 把目标窗口切到前台。
-///
-/// 单纯 `SetForegroundWindow` 在“上位机自己当前是前台”时经常被 Windows 的
-/// 前台锁拒绝；这里先用 `AttachThreadInput` 挂到当前前台线程的输入队列，
-/// 再 `SetForegroundWindow` + `BringWindowToTop`，最后轮询确认。
-fn set_foreground(hwnd: HWND) -> bool {
-    if hwnd == 0 {
-        return false;
-    }
-    if foreground() == hwnd {
-        return true;
-    }
-    unsafe {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-    }
-    sleep(Duration::from_millis(30));
-
-    // AttachThreadInput 要求调用线程有消息队列；PeekMessage 会隐式创建。
-    let mut msg = [0u8; 64];
-    unsafe {
-        PeekMessageW(msg.as_mut_ptr(), 0, 0, 0, PM_NOREMOVE);
-    }
-    let current_thread = unsafe { GetCurrentThreadId() };
-    let foreground_thread = unsafe { GetWindowThreadProcessId(foreground(), std::ptr::null_mut()) };
-    let attached = current_thread != 0
-        && foreground_thread != 0
-        && current_thread != foreground_thread
-        && unsafe { AttachThreadInput(current_thread, foreground_thread, 1) } != 0;
-
-    unsafe {
-        SetForegroundWindow(hwnd);
-        BringWindowToTop(hwnd);
-    }
-
-    if attached {
-        unsafe {
-            AttachThreadInput(current_thread, foreground_thread, 0);
-        }
-    }
-
-    wait_foreground(hwnd, 600)
-}
-
-fn wait_foreground(hwnd: HWND, timeout_ms: u64) -> bool {
-    let start = std::time::Instant::now();
-    loop {
-        if foreground() == hwnd {
-            return true;
-        }
-        if start.elapsed().as_millis() as u64 >= timeout_ms {
-            return false;
-        }
-        sleep(Duration::from_millis(25));
-    }
-}
-
 fn last_error() -> u32 {
     unsafe { GetLastError() }
 }
@@ -820,20 +772,21 @@ fn chars(text: &str) -> usize {
     text.chars().count()
 }
 
-pub(crate) fn inject(
+/// 向已决定的目标窗口注入。
+///
+/// 调用方（`focus::check`）已经保证 `target` 是当前前台的外部窗口；
+/// 这里**不做任何前台切换**。UIPI 预检失败时返回明确错误。
+pub(crate) fn inject_at(
     text: &str,
     plan: InjectPlan,
     per_char_ms: u32,
     focus_guard: bool,
-    target: Option<HWND>,
+    target: HWND,
 ) -> InjectOutcome {
+    let hwnd = target;
     if plan == InjectPlan::Off {
         return InjectOutcome::failure("none", chars(text), "注入已关闭");
     }
-    let hwnd = match resolve_target(target, chars(text)) {
-        Ok(hwnd) => hwnd,
-        Err(outcome) => return outcome,
-    };
 
     // UIPI 预检：低完整性进程向更高完整性窗口注入时，SendInput 可能“返回成功
     // 但目标收不到”，WM_CHAR 则直接 Access Denied。提前给出明确错误。
@@ -863,8 +816,12 @@ pub(crate) fn inject(
         window_title(foreground()),
         chars(text),
     );
-    // 刚切完前台时目标窗口可能还在处理激活消息，稍等再敲字。
-    sleep(Duration::from_millis(60));
+
+    // 焦点守卫：调用方刚做过焦点检查，但检查与真正敲字之间仍可能被抢焦点。
+    // 宁可 0 字符失败，也不要把文字打进别的窗口。
+    if focus_guard && foreground() != hwnd {
+        return InjectOutcome::failure("none", 0, "注入前焦点窗口已变化，已中止（0 字符）");
+    }
 
     let outcome = match plan {
         InjectPlan::Off => unreachable!("上面已处理"),
@@ -928,50 +885,6 @@ pub(crate) fn inject(
         window_title(foreground()),
     );
     outcome
-}
-
-/// 决定这一次文字要打到哪个窗口。
-///
-/// 规则（优先级从高到低）：
-///
-/// 1. PTT 开始时捕获的外部窗口，且当前焦点仍是它 → 用它；
-/// 2. 当前前台是**另一个外部窗口** → 用它（用户说话后主动换了光标，跟随最新光标）；
-/// 3. 当前前台是上位机自己、PTT 开始时捕获的是外部窗口 → 尝试把焦点切回捕获窗口，
-///    再注入（避免识别结果被敲进上位机自己）；
-/// 4. 两者都是上位机自己 → 明确拒绝，提示先把光标放到目标输入框。
-fn resolve_target(stored: Option<HWND>, text_chars: usize) -> Result<HWND, InjectOutcome> {
-    let current = foreground();
-    let stored = stored.filter(|hwnd| *hwnd != 0);
-
-    if let Some(target) = stored {
-        if !is_own_window(target) {
-            if current != 0 && !is_own_window(current) && current != target {
-                return Ok(current);
-            }
-            if current != target && !set_foreground(target) {
-                return Err(InjectOutcome::failure(
-                    "sendinput",
-                    text_chars,
-                    format!(
-                        "无法把焦点切回说话时的目标窗口（当前：{}；目标：{}）；请先把光标放到目标输入框再按 PTT",
-                        window_title(foreground()),
-                        window_title(target),
-                    ),
-                ));
-            }
-            return Ok(target);
-        }
-    }
-
-    if current != 0 && !is_own_window(current) {
-        return Ok(current);
-    }
-
-    Err(InjectOutcome::failure(
-        "none",
-        text_chars,
-        "当前前台是上位机自己，文字没有可输入的光标；请先把光标放到目标输入框再按 PTT",
-    ))
 }
 
 fn sendinput(text: &str, per_char_ms: u32, focus_guard: bool, hwnd: HWND) -> InjectOutcome {

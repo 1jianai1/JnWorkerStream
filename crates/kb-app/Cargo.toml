@@ -6,8 +6,11 @@ license.workspace = true
 description = "JnWorkerStream app core: link state machine, frame/segment routing, voice pipeline, events & snapshot (no Tauri)"
 
 [dependencies]
+kb-action = { path = "../kb-action" }
 kb-audio = { path = "../kb-audio" }
+kb-devcfg = { path = "../kb-devcfg" }
 kb-inject = { path = "../kb-inject" }
+kb-profile = { path = "../kb-profile" }
 kb-protocol = { path = "../kb-protocol" }
 kb-transport = { path = "../kb-transport" }
 kb-voice = { path = "../kb-voice" }

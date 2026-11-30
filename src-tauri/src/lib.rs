@@ -6,9 +6,11 @@
 //! 注意：本机拉不到 Tauri 依赖，这个文件**未在本机编译验证**；
 //! 可验证的部分（状态机、快照、事件载荷）都在 `crates/kb-app` 且有测试。
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use kb_app::{Core, Snapshot};
+use kb_app::{Core, KeyConfigInput, KeysSnapshot, Profile, ProfileKey, Snapshot};
+use kb_profile::ProfileStore;
 use kb_transport::{BleCfg, TransportError};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -59,7 +61,18 @@ struct AppState {
 
 impl Default for AppState {
     fn default() -> Self {
-        let core = Core::new(kb_transport::SidecarLaunch::default());
+        let mut core = Core::new(kb_transport::SidecarLaunch::default());
+        // 本地 profile 必须在启动时挂载：KeysPage 的初始配置与键帽语义都从它来。
+        match core.attach_profile(ProfileStore::default_store()) {
+            Ok(Some(backup)) => {
+                eprintln!("[profile] 原文件损坏，已备份到 {}", backup.display());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // 不阻断启动：UI 会收到 E_PROFILE_DISABLED，按键页转为只读提示。
+                eprintln!("[profile] 加载失败：{error}");
+            }
+        }
         let cancel = core.cancel_handle();
         Self {
             core: Mutex::new(core),
@@ -182,6 +195,10 @@ fn transport_stats(state: tauri::State<'_, AppState>) -> Result<serde_json::Valu
 ///
 /// 启动 ASR sidecar + 加载模型 + 预热最长各 60 s。这些动作**在 Core 锁之外**
 /// 用 `spawn_blocking` 做，否则同步命令会卡住主线程、整个窗口无响应（模型 3–6 s）。
+///
+/// 启动窗口用 `Core::set_voice_starting(true)` 标出来，快照里的 `voice.pending`
+/// 让 UI 显示「正在启动」而不是「未启用」；并发请求直接回 `E_BUSY`，避免连点起
+/// 多个 python sidecar（每个都要加载一份模型）。
 #[tauri::command]
 async fn voice_set_enabled(
     enabled: bool,
@@ -200,32 +217,58 @@ async fn voice_set_enabled(
     }
     {
         let state = app.state::<AppState>();
-        let core = state.core.lock().map_err(|_| CommandError::lock())?;
+        let mut core = state.core.lock().map_err(|_| CommandError::lock())?;
         if core.voice_enabled() {
             return Ok(());
         }
+        if core.voice_starting() {
+            return Err(CommandError::new(
+                "E_BUSY",
+                "语音正在启动中（ASR 模型加载），请稍候",
+            ));
+        }
+        core.set_voice_starting(true);
     }
 
     let program = python
         .or_else(|| std::env::var("JNWS_PYTHON").ok())
         .unwrap_or_else(|| "python".to_string());
     let script = asr_script();
-    tauri::async_runtime::spawn_blocking(move || {
+    let handle = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || -> Result<(), CommandError> {
         let mut client = kb_voice::AsrClient::start(kb_voice::AsrLaunch::new(program, script))?;
         client.load(model_path.as_deref(), 0)?;
         client.warmup()?;
 
-        let state = app.state::<AppState>();
+        let state = handle.state::<AppState>();
         let mut core = state.core.lock().map_err(|_| CommandError::lock())?;
         // 并发点两次「启用」时只挂一条链路；后完成的 client 在这里被 drop。
         if core.voice_enabled() {
             return Ok(());
         }
         core.attach_voice(client, kb_inject::Injector::new());
+        // 注入走独立 Actor 线程（ADR-022）：poller 只投递 `Start/Final`，不再阻塞在
+        // SendInput/剪贴板上。模式固定 `auto`；运行期切换属 Phase 2 的 set_injection_mode。
+        #[cfg(windows)]
+        core.attach_injection(kb_inject::InjectionActor::spawn_win32(
+            kb_inject::InjectConfig::default(),
+            kb_inject::InjectMode::Auto,
+        ));
         Ok(())
     })
-    .await
-    .map_err(|error| CommandError::new("E_IO", format!("语音线程异常：{error}")))?
+    .await;
+
+    // 无论成功、失败还是线程 panic，都要关掉「启动中」，否则 UI 永远转圈。
+    {
+        let state = app.state::<AppState>();
+        let mut core = state.core.lock().map_err(|_| CommandError::lock())?;
+        core.set_voice_starting(false);
+    }
+
+    match joined {
+        Ok(result) => result,
+        Err(error) => Err(CommandError::new("E_IO", format!("语音线程异常：{error}"))),
+    }
 }
 
 fn asr_script() -> String {
@@ -244,6 +287,115 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// `keys.get_state`：设备按键配置镜像（20 槽 + 在线/cfg_seq/MTU）。
+#[tauri::command]
+fn keys_get_state(state: tauri::State<'_, AppState>) -> Result<KeysSnapshot, CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    Ok(core.keys_snapshot())
+}
+
+/// `keys.pull`：重新拉取 INFO / KEYMAP / 20×GET（结果走 `keys-state` 事件）。
+#[tauri::command]
+fn keys_pull(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .keys_pull()
+        .map_err(|message| CommandError::new("E_CFG", message))
+}
+
+/// `keys.apply`：单槽下发（SET → COMMIT → 回读校验）。
+///
+/// 立即返回 `queued`；最终结果通过 `keys-state` / `app-error` 事件回传。
+#[tauri::command]
+fn keys_apply(
+    slot: u8,
+    config: KeyConfigInput,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .keys_apply(slot, &config)
+        .map_err(|message| CommandError::new("E_CFG", message))?;
+    Ok(serde_json::json!({ "queued": true, "slot": slot }))
+}
+
+/// `keys.commit`：把 RAM 配置落盘。
+#[tauri::command]
+fn keys_commit(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .keys_commit()
+        .map_err(|message| CommandError::new("E_CFG", message))
+}
+
+/// `keys.reset`：恢复出厂默认（随后自动 COMMIT）。
+#[tauri::command]
+fn keys_reset(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .keys_reset()
+        .map_err(|message| CommandError::new("E_CFG", message))
+}
+
+/// `keys.set_ack`：调试用，关闭后收到事件不回 ACK（设备会重发 3 次）。
+#[tauri::command]
+fn keys_set_ack(auto: bool, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .keys_set_ack(auto);
+    Ok(())
+}
+
+/// `profile.get`：读取本地按键配置（`profiles/default.json`）。
+#[tauri::command]
+fn profile_get(state: tauri::State<'_, AppState>) -> Result<Profile, CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .profile_snapshot()
+        .map_err(|message| CommandError::new("E_PROFILE", message))
+}
+
+/// `profile.put_key`：保存一个槽位到本地 profile（点「应用」时调用）。
+#[tauri::command]
+fn profile_put_key(
+    slot: u8,
+    key: ProfileKey,
+    state: tauri::State<'_, AppState>,
+) -> Result<Profile, CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .profile_put_key(slot, key)
+        .map_err(|message| CommandError::new("E_PROFILE", message))
+}
+
+/// `profile.put_layout`：保存键位标定表（`key_id -> slot`）。
+#[tauri::command]
+fn profile_put_layout(
+    layout: BTreeMap<u8, u8>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Profile, CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .profile_put_layout(layout)
+        .map_err(|message| CommandError::new("E_PROFILE", message))
 }
 
 /// 10 ms 轮询核心，把事件按冻结名字 emit 给前端。
@@ -304,6 +456,15 @@ pub fn run() {
             link_cancel_connect,
             transport_stats,
             voice_set_enabled,
+            keys_get_state,
+            keys_pull,
+            keys_apply,
+            keys_commit,
+            keys_reset,
+            keys_set_ack,
+            profile_get,
+            profile_put_key,
+            profile_put_layout,
         ])
         .setup(|app| {
             #[cfg(windows)]

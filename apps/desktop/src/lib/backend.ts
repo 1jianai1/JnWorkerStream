@@ -1,4 +1,4 @@
-import type { AppSettings, AppState, DeepPartial, InjectMode, KeyConfig } from "./types";
+import type { AppSettings, AppState, DeepPartial, InjectMode, KeyConfig, KeyPressEvent } from "./types";
 
 export interface ConfigIssue {
   corrupt: boolean;
@@ -9,6 +9,10 @@ export interface ApplyResult {
   target: "device" | "host" | "both";
   applied: boolean;
   pending: number;
+  /** 已排进设备事务队列，最终结果由 `keys-state` 事件回传。 */
+  queued?: boolean;
+  /** 本地 profile 保存失败时的可读原因。 */
+  error?: string;
 }
 
 /**
@@ -34,5 +38,23 @@ export interface Backend {
   simulatePtt(): Promise<void>;
   cancelVoice(): Promise<void>;
   retryVoice(): Promise<void>;
-  applyKey(keyId: number, config: KeyConfig): Promise<ApplyResult>;
+  /**
+   * 下发一颗键。`slot` 是固件 `KEYMAP` 的槽位（`layout.json` 的 `slot` 字段），
+   * `keyId` 是舞台上的键（`keys.configs` 下标，只用于日志/提示）。
+   */
+  applyKey(slot: number, keyId: number, config: KeyConfig): Promise<ApplyResult>;
+  /** 从设备重新拉取 20 个槽位的配置（结果走 `keys-state`）。 */
+  pullKeys(): Promise<void>;
+  /**
+   * 订阅设备按键事件（`key-event`）。只有 `mode=host` 的槽会产生事件；
+   * 返回取消订阅函数。
+   */
+  subscribeKeyEvent(listener: (event: KeyPressEvent) => void): () => void;
+  /**
+   * 确认当前 `layout.json` 的 `key_id → slot` 映射（标定）。
+   *
+   * 真实标定需要逐键核对；这里先把"用户确认这份人工表"落进 profile，
+   * 之后不再显示"未标定"横幅。
+   */
+  confirmLayout(): Promise<void>;
 }

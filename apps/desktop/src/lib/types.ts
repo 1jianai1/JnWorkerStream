@@ -80,6 +80,8 @@ export interface LinkInfo {
 
 export interface VoiceState {
   enabled: boolean;
+  /** 正在启动 ASR（首次加载模型 3–60 s）；此期间 `enabled` 仍为 false。 */
+  pending?: boolean;
   inject_mode: InjectMode;
   phase: VoicePhase;
   seg_id?: number;
@@ -123,17 +125,24 @@ export interface SidecarStatus {
   last_error?: string;
 }
 
-export type KeyRoute = "devicePassthrough" | "deviceMacro" | "host";
-export type KeyTrigger = "tap" | "double" | "long" | "repeat";
+export type KeyRoute = "none" | "devicePassthrough" | "deviceMacro" | "host";
+/** 固件只有按下 / 松开两个 bit；`pressRelease` 对应 `0x03`。 */
+export type KeyTrigger = "press" | "pressRelease";
+
+export type MacroReport = "keyboard" | "consumer";
 
 export interface MacroStep {
   id: string;
   kind: "keys" | "delay";
+  /** 显示用标签（如 `Ctrl+C`），不参与编码。 */
   keys: string;
   usage?: number;
   modifier?: number;
-  holdMs: number;
+  /** 固件每步按键保持固定 20 ms，UI 不再可配。 */
   delayMs: number;
+  report?: MacroReport;
+  /** consumer 报告页的 usage（音量/静音等）。 */
+  consumerUsage?: number;
 }
 
 export type ActionKind = "launch" | "openPath" | "openUrl" | "script";
@@ -144,15 +153,17 @@ export interface HostAction {
   args: string;
   shell: "powershell" | "pwsh" | "cmd";
   timeoutMs: number;
+  /** 键帽优先显示的名称；空则从 target 推断。 */
+  name?: string;
 }
 
 export interface KeyConfig {
   route: KeyRoute;
-  report: boolean;
-  disabled: boolean;
+  /** 用户自定义键帽名（仅本机，绝不下发设备）。 */
+  name?: string;
   usage: string;
   modifier: string;
-  /** Captured display label (e.g. "Ctrl+C"), UI-only in P1. */
+  /** Captured display label (e.g. "Ctrl+C"). */
   captureLabel?: string;
   macro: MacroStep[];
   action: HostAction;
@@ -164,7 +175,45 @@ export interface KeysState {
   pending_push: number;
   last_applied_at_ms?: number;
   last_target?: "device" | "host" | "both";
+  /** `key_id -> slot` 的运行时映射（profile.layout 通过名字校验后生效）。 */
+  slot_by_key_id?: Record<string, number>;
   configs: KeyConfig[];
+  /** 本地 profile 元信息（标定状态 / 加载错误）。 */
+  profile?: {
+    calibrated: boolean;
+    updated_at_ms?: number;
+    error?: string;
+  };
+  /** 设备配置镜像（`keys-state` 事件；Mock 模式下为 undefined）。 */
+  device?: DeviceKeysState;
+}
+
+/** 一个槽位在设备上的现状（`keyboard_sf32lb52` 的 20 槽）。 */
+export interface DeviceSlot {
+  slot: number;
+  name: string;
+  present: boolean;
+  /** 0 none / 1 hid / 2 host / 3 local */
+  mode: number;
+  mode_name: string;
+  trigger: number;
+  step_count: number;
+  action_id: number;
+}
+
+/** `keys-state` / `app.snapshot().keys` 的载荷。 */
+export interface DeviceKeysState {
+  revision: number;
+  online: boolean;
+  link_up: boolean;
+  mtu: number;
+  mtu_ok: boolean;
+  cfg_seq: number;
+  names_known: boolean;
+  pending: number;
+  host_keys_count: number;
+  last_error?: string;
+  slots: DeviceSlot[];
 }
 
 export interface AppSettings {
@@ -191,7 +240,11 @@ export interface AppSettings {
   ui: {
     theme: "light";
     locale: Locale;
-    keypad: { renderer: "auto" | "3d" | "2d" };
+    keypad: {
+      renderer: "auto" | "3d" | "2d";
+      /** 语义键帽显示模式（简洁 / 详细）。 */
+      display: "compact" | "detailed";
+    };
   };
 }
 
@@ -211,6 +264,27 @@ export interface AppState {
   settings: AppSettings;
   logs: LogEntry[];
   dropped_logs: number;
+}
+
+/** `profiles/default.json`（Rust `kb-profile::Profile`）。 */
+export interface ProfileDto {
+  schemaVersion: number;
+  name: string;
+  updatedAtMs: number;
+  calibrated: boolean;
+  /** `key_id -> slot`；空表示用 `layout.json` 的临时映射。 */
+  layout: Record<string, number>;
+  /** `slot -> config`。 */
+  keys: Record<string, KeyConfig>;
+}
+
+/** `key-event` 的前端视图（只保留舞台实时高亮需要的字段）。 */
+export interface KeyPressEvent {
+  slot: number;
+  pressed: boolean;
+  actionId: number;
+  synthetic?: boolean;
+  duplicate?: boolean;
 }
 
 export type DeepPartial<T> = {

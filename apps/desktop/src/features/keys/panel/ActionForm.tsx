@@ -55,6 +55,16 @@ export function ActionForm({
         </div>
       </Field>
 
+      <Field label={t("keys.panel.action.name")} htmlFor="action-name">
+        <input
+          id="action-name"
+          className="input"
+          value={action.name ?? ""}
+          placeholder={t("keys.panel.action.namePlaceholder")}
+          onChange={(event) => onChange({ ...action, name: event.target.value || undefined })}
+        />
+      </Field>
+
       <Field label={t("keys.panel.action.args")} htmlFor="action-args">
         <input
           id="action-args"

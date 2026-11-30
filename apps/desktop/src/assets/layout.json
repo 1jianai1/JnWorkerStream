@@ -1,22 +1,31 @@
 {
-  "model": "numpad-16",
-  "grid": { "rows": 4, "cols": 4 },
+  "model": "numpad-17+ec11",
+  "grid": { "rows": 5, "cols": 4 },
   "keys": [
-    { "key_id": 0, "row": 0, "col": 0, "label_zh": "K0", "label_en": "K0", "size": 1.0 },
-    { "key_id": 1, "row": 0, "col": 1, "label_zh": "K1", "label_en": "K1", "size": 1.0 },
-    { "key_id": 2, "row": 0, "col": 2, "label_zh": "K2", "label_en": "K2", "size": 1.0 },
-    { "key_id": 3, "row": 0, "col": 3, "label_zh": "K3", "label_en": "K3", "size": 1.0 },
-    { "key_id": 4, "row": 1, "col": 0, "label_zh": "K4", "label_en": "K4", "size": 1.0 },
-    { "key_id": 5, "row": 1, "col": 1, "label_zh": "K5", "label_en": "K5", "size": 1.0 },
-    { "key_id": 6, "row": 1, "col": 2, "label_zh": "K6", "label_en": "K6", "size": 1.0 },
-    { "key_id": 7, "row": 1, "col": 3, "label_zh": "K7", "label_en": "K7", "size": 1.0 },
-    { "key_id": 8, "row": 2, "col": 0, "label_zh": "K8", "label_en": "K8", "size": 1.0 },
-    { "key_id": 9, "row": 2, "col": 1, "label_zh": "K9", "label_en": "K9", "size": 1.0 },
-    { "key_id": 10, "row": 2, "col": 2, "label_zh": "K10", "label_en": "K10", "size": 1.0 },
-    { "key_id": 11, "row": 2, "col": 3, "label_zh": "K11", "label_en": "K11", "size": 1.0 },
-    { "key_id": 12, "row": 3, "col": 0, "label_zh": "K12", "label_en": "K12", "size": 1.0 },
-    { "key_id": 13, "row": 3, "col": 1, "label_zh": "K13", "label_en": "K13", "size": 1.0 },
-    { "key_id": 14, "row": 3, "col": 2, "label_zh": "K14", "label_en": "K14", "size": 1.0 },
-    { "key_id": 15, "row": 3, "col": 3, "label_zh": "K15", "label_en": "K15", "size": 1.0 }
+    { "key_id": 0, "device_key": "KEY0", "slot": 6, "row": 0, "col": 0, "w": 1, "h": 1, "label_zh": "Num Lock", "label_en": "Num Lock" },
+    { "key_id": 1, "device_key": "KEY1", "slot": 1, "row": 0, "col": 1, "w": 1, "h": 1, "label_zh": "/", "label_en": "/" },
+    { "key_id": 2, "device_key": "KEY2", "slot": 0, "row": 0, "col": 2, "w": 1, "h": 1, "label_zh": "*", "label_en": "*" },
+    { "key_id": 3, "device_key": "KEY3", "slot": 16, "row": 0, "col": 3, "w": 1, "h": 1, "label_zh": "-", "label_en": "-" },
+
+    { "key_id": 4, "device_key": "KEY4", "slot": 7, "row": 1, "col": 0, "w": 1, "h": 1, "label_zh": "7", "label_en": "7", "sub_zh": "Home", "sub_en": "Home" },
+    { "key_id": 5, "device_key": "KEY5", "slot": 5, "row": 1, "col": 1, "w": 1, "h": 1, "label_zh": "8", "label_en": "8", "sub_zh": "↑", "sub_en": "↑" },
+    { "key_id": 6, "device_key": "KEY6", "slot": 2, "row": 1, "col": 2, "w": 1, "h": 1, "label_zh": "9", "label_en": "9", "sub_zh": "PgUp", "sub_en": "PgUp" },
+    { "key_id": 7, "device_key": "KEY7", "slot": 14, "row": 1, "col": 3, "w": 1, "h": 2, "label_zh": "+", "label_en": "+" },
+
+    { "key_id": 8, "device_key": "KEY8", "slot": 4, "row": 2, "col": 0, "w": 1, "h": 1, "label_zh": "4", "label_en": "4", "sub_zh": "←", "sub_en": "←" },
+    { "key_id": 9, "device_key": "KEY9", "slot": 3, "row": 2, "col": 1, "w": 1, "h": 1, "label_zh": "5", "label_en": "5" },
+    { "key_id": 10, "device_key": "KEY10", "slot": 15, "row": 2, "col": 2, "w": 1, "h": 1, "label_zh": "6", "label_en": "6", "sub_zh": "→", "sub_en": "→" },
+
+    { "key_id": 11, "device_key": "KEY11", "slot": 12, "row": 3, "col": 0, "w": 1, "h": 1, "label_zh": "1", "label_en": "1", "sub_zh": "End", "sub_en": "End" },
+    { "key_id": 12, "device_key": "KEY12", "slot": 13, "row": 3, "col": 1, "w": 1, "h": 1, "label_zh": "2", "label_en": "2", "sub_zh": "↓", "sub_en": "↓" },
+    { "key_id": 13, "device_key": "KEY13", "slot": 10, "row": 3, "col": 2, "w": 1, "h": 1, "label_zh": "3", "label_en": "3", "sub_zh": "PgDn", "sub_en": "PgDn" },
+    { "key_id": 14, "device_key": "KEY14", "slot": 8, "row": 3, "col": 3, "w": 1, "h": 2, "label_zh": "Enter", "label_en": "Enter" },
+
+    { "key_id": 15, "device_key": "KEY15", "slot": 11, "row": 4, "col": 0, "w": 2, "h": 1, "label_zh": "0", "label_en": "0", "sub_zh": "Ins", "sub_en": "Ins" },
+    { "key_id": 16, "device_key": "KEY16", "slot": 9, "row": 4, "col": 2, "w": 1, "h": 1, "label_zh": ".", "label_en": ".", "sub_zh": "Del", "sub_en": "Del" },
+
+    { "key_id": 17, "device_key": "EC11-SW", "slot": 17, "kind": "encoder", "axis": "press", "row": 0, "col": 4, "w": 1, "h": 1, "label_zh": "旋钮按下", "label_en": "Encoder press", "sub_zh": "EC11-SW", "sub_en": "EC11-SW" },
+    { "key_id": 18, "device_key": "EC11-CW", "slot": 18, "kind": "encoder", "axis": "cw", "row": 1, "col": 4, "w": 1, "h": 1, "label_zh": "旋钮右旋", "label_en": "Encoder CW", "sub_zh": "EC11-CW", "sub_en": "EC11-CW" },
+    { "key_id": 19, "device_key": "EC11CCW", "slot": 19, "kind": "encoder", "axis": "ccw", "row": 2, "col": 4, "w": 1, "h": 1, "label_zh": "旋钮左旋", "label_en": "Encoder CCW", "sub_zh": "EC11CCW", "sub_en": "EC11CCW" }
   ]
 }

@@ -34,5 +34,6 @@ describe("status mappings", () => {
     expect(triggerAvailable("host")).toBe(true);
     expect(triggerAvailable("deviceMacro")).toBe(false);
     expect(triggerAvailable("devicePassthrough")).toBe(false);
+    expect(triggerAvailable("none")).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { useI18n } from "../../../lib/i18n";
-import { macroByteEstimate, macroDuration } from "../../../lib/keypad";
+import { macroDuration, macroStepCount } from "../../../lib/keypad";
 import type { MacroStep } from "../../../lib/types";
 import { Button, IconButton } from "../../../components/primitives";
 import { Icon } from "../../../components/Icon";
@@ -21,9 +21,9 @@ export function MacroEditor({
   onRecordSequence: () => void;
 }) {
   const { t } = useI18n();
-  const bytes = macroByteEstimate(macro);
+  const steps = macroStepCount(macro);
   const duration = macroDuration(macro);
-  const overLimit = bytes > 200;
+  const overLimit = steps > 8;
 
   const update = (id: string, patch: Partial<MacroStep>) => {
     onChange(macro.map((step) => (step.id === id ? { ...step, ...patch } : step)));
@@ -33,7 +33,7 @@ export function MacroEditor({
 
   const addDelay = () => {
     stepCounter += 1;
-    onChange([...macro, { id: `s${stepCounter}`, kind: "delay", keys: "", holdMs: 0, delayMs: 30 }]);
+    onChange([...macro, { id: `s${stepCounter}`, kind: "delay", keys: "", delayMs: 30 }]);
   };
 
   return (
@@ -57,17 +57,28 @@ export function MacroEditor({
                     <Icon name="keyboard" size={14} />
                     <span>{step.keys || t("keys.panel.macro.pressKey")}</span>
                   </button>
-                  <label className="macro-num">
-                    <span>{t("keys.panel.macro.hold")} (ms)</span>
-                    <input
-                      className="input tabular"
-                      type="number"
-                      min={1}
-                      max={5000}
-                      value={step.holdMs}
-                      onChange={(event) => update(step.id, { holdMs: Number(event.target.value) })}
-                    />
-                  </label>
+                  <select
+                    className="select select--compact"
+                    aria-label={t("keys.panel.macro.report")}
+                    value={step.report ?? "keyboard"}
+                    onChange={(event) => update(step.id, { report: event.target.value as MacroStep["report"] })}
+                  >
+                    <option value="keyboard">{t("keys.panel.macro.reportKeyboard")}</option>
+                    <option value="consumer">{t("keys.panel.macro.reportConsumer")}</option>
+                  </select>
+                  {step.report === "consumer" ? (
+                    <label className="macro-num">
+                      <span>{t("keys.panel.macro.consumerUsage")}</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        min={1}
+                        max={0x3ff}
+                        value={step.consumerUsage ?? 0}
+                        onChange={(event) => update(step.id, { consumerUsage: Number(event.target.value) })}
+                      />
+                    </label>
+                  ) : null}
                 </>
               ) : (
                 <span className="macro-step__delay">
@@ -81,11 +92,16 @@ export function MacroEditor({
                   className="input tabular"
                   type="number"
                   min={0}
-                  max={5000}
+                  max={10000}
                   value={step.delayMs}
                   onChange={(event) => update(step.id, { delayMs: Number(event.target.value) })}
                 />
               </label>
+              {step.kind === "keys" ? (
+                <span className="tag" title={t("keys.panel.macro.fixedHoldHint")}>
+                  {t("keys.panel.macro.fixedHold")}
+                </span>
+              ) : null}
               <IconButton icon="trash" label={t("keys.panel.macro.removeStep")} onClick={() => remove(step.id)} />
             </li>
           ))}
@@ -112,10 +128,10 @@ export function MacroEditor({
               <span
                 key={step.id}
                 className={`macro-bar macro-bar--${step.kind}`}
-                style={{ flexGrow: Math.max(1, step.kind === "delay" ? step.delayMs : step.holdMs + step.delayMs) }}
+                style={{ flexGrow: Math.max(1, step.kind === "delay" ? step.delayMs : 20 + step.delayMs) }}
                 title={step.kind === "delay"
                   ? t("keys.panel.macro.delayStep", { ms: step.delayMs })
-                  : t("keys.panel.macro.keysStep", { keys: step.keys, hold: step.holdMs })}
+                  : t("keys.panel.macro.keysStep", { keys: step.keys, hold: 20 })}
               />
             ))}
           </div>
@@ -127,10 +143,10 @@ export function MacroEditor({
           {t("keys.panel.macro.total")} <strong className="tabular">{formatDuration(duration)}</strong>
         </span>
         <span className={`tabular ${overLimit ? "text-danger" : "muted"}`}>
-          {t("keys.panel.macro.bytes", { bytes })}
+          {t("keys.panel.macro.steps", { count: steps, max: 8 })}
         </span>
       </div>
-      {overLimit ? <p className="field__error" role="alert">{t("keys.panel.macro.overLimit")}</p> : null}
+      {overLimit ? <p className="field__error" role="alert">{t("keys.panel.macro.stepLimit")}</p> : null}
     </div>
   );
 }

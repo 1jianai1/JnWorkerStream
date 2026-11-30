@@ -1,0 +1,8 @@
+[package]
+name = "kb-action"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JnWorkerStream host action dispatcher (launch / open path / URL / script)"
+
+[dependencies]

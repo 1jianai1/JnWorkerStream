@@ -1680,6 +1680,7 @@ version = "0.1.0"
 dependencies = [
  "kb-app",
  "kb-inject",
+ "kb-profile",
  "kb-sidecar",
  "kb-transport",
  "kb-voice",
@@ -1723,11 +1724,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kb-action"
+version = "0.1.0"
+
+[[package]]
 name = "kb-app"
 version = "0.1.0"
 dependencies = [
+ "kb-action",
  "kb-audio",
+ "kb-devcfg",
  "kb-inject",
+ "kb-profile",
  "kb-protocol",
  "kb-transport",
  "kb-voice",
@@ -1759,8 +1767,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kb-devcfg"
+version = "0.1.0"
+dependencies = [
+ "kb-protocol",
+]
+
+[[package]]
 name = "kb-inject"
 version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "kb-profile"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "kb-protocol"
@@ -1793,6 +1820,15 @@ dependencies = [
  "kb-sidecar",
  "kb-transport",
  "serde_json",
+]
+
+[[package]]
+name = "kbctl"
+version = "0.1.0"
+dependencies = [
+ "kb-devcfg",
+ "kb-protocol",
+ "kb-transport",
 ]
 
 [[package]]

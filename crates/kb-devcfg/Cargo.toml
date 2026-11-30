@@ -1,0 +1,9 @@
+[package]
+name = "kb-devcfg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Keyboard device configuration protocol (kb_proto) codec, validation and transaction session"
+
+[dependencies]
+kb-protocol = { path = "../kb-protocol" }

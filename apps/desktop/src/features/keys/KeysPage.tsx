@@ -1,21 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import layoutJson from "../../assets/layout.json";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KEYPAD_LAYOUT } from "../../lib/layout";
 import { useAppState } from "../../lib/store";
 import { backend, runtime } from "../../lib/ipc";
 import { useI18n } from "../../lib/i18n";
 import { useToast } from "../../lib/toast";
-import { Banner, Card, EmptyState, IconButton, PageHeader, Segmented } from "../../components/primitives";
+import { Banner, Button, Card, EmptyState, IconButton, PageHeader, Segmented } from "../../components/primitives";
 import { KeyPanel } from "./panel/KeyPanel";
 import { KeyCaptureDialog } from "./KeyCaptureDialog";
 import { formatModifierMask, formatUsage, type CapturedCombo } from "../../lib/key-capture";
 import { SplitHandle, useResizablePanel } from "../../components/ResizablePanel";
 import { KeypadStage2D } from "./stage/KeypadStage2D";
 import { KeypadStage3D } from "./stage/KeypadStage3D";
-import { keyLabel, type KeyLayout } from "./stage/types";
-import { isConfigured, stageVisual, validateKeyConfig, type StageKeyVisual } from "../../lib/keypad";
+import { keyLabel, keySlot, type KeyLayout } from "./stage/types";
+import { keymapMismatches } from "../../lib/device-slots";
+import {
+  deriveKeyDisplay,
+  emptyKeyConfig,
+  validateKeyConfig,
+  type KeyCategory,
+  type KeyDisplay,
+} from "../../lib/keypad";
 import type { KeyConfig, KeyRoute } from "../../lib/types";
 
-const layout = layoutJson as KeyLayout;
+const layout: KeyLayout = KEYPAD_LAYOUT;
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -40,6 +47,10 @@ type CaptureTarget =
   | { type: "macroStep"; stepId: string }
   | { type: "sequence" };
 
+type Filter = "all" | KeyCategory | "mismatch" | "refMissing";
+
+const FILTERS: Filter[] = ["all", "none", "passthrough", "macro", "action", "local", "mismatch", "refMissing"];
+
 export function KeysPage() {
   const state = useAppState();
   const { t, locale } = useI18n();
@@ -52,7 +63,12 @@ export function KeysPage() {
   const [force2d, setForce2d] = useState(false);
   const [switchedTo2d, setSwitchedTo2d] = useState(false);
   const [stageNonce, setStageNonce] = useState(0);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [view, setView] = useState<"draft" | "device">("draft");
+  const [liveSlot, setLiveSlot] = useState<number | null>(null);
+  const liveTimer = useRef<number | undefined>(undefined);
   const undoRef = useRef<Array<{ keyId: number; config: KeyConfig }>>([]);
+
   const panel = useResizablePanel({
     storageKey: "keyPanel",
     initial: () => (window.innerWidth >= 1600 ? 440 : 400),
@@ -62,18 +78,86 @@ export function KeysPage() {
     label: t("layout.resizeKeyPanel"),
   });
 
+  // profile 异步加载后把草稿对齐到已保存配置；只在基线引用变化时触发。
+  useEffect(() => {
+    setDrafts(saved.map((config) => clone(config)));
+  }, [saved]);
+
+  useEffect(() => {
+    const unsubscribe = backend.subscribeKeyEvent((event) => {
+      if (!event.pressed) return;
+      setLiveSlot(event.slot);
+      if (liveTimer.current !== undefined) window.clearTimeout(liveTimer.current);
+      liveTimer.current = window.setTimeout(() => setLiveSlot(null), 180);
+    });
+    return () => {
+      unsubscribe();
+      if (liveTimer.current !== undefined) window.clearTimeout(liveTimer.current);
+    };
+  }, []);
+
+  const selectedEntry = selected !== null ? layout.keys[selected] : undefined;
+  const slotFor = useCallback((keyId: number) => (
+    state.keys.slot_by_key_id?.[String(keyId)]
+      ?? (layout.keys[keyId] ? keySlot(layout.keys[keyId]) : keyId)
+  ), [state.keys.slot_by_key_id]);
+  const selectedSlot = selected !== null ? slotFor(selected) : null;
   const selectedDraft = selected !== null ? drafts[selected] : undefined;
-  const selectedSaved = selected !== null ? saved[selected] : undefined;
+  const selectedSaved = selected !== null ? (saved[selected] ?? emptyKeyConfig()) : undefined;
+  const selectedDevice = selectedSlot !== null ? state.keys.device?.slots?.[selectedSlot] : undefined;
 
   const dirtyCount = useMemo(
     () => drafts.reduce((count, draft, index) => (JSON.stringify(draft) !== JSON.stringify(saved[index]) ? count + 1 : count), 0),
     [drafts, saved],
   );
 
-  const visuals: StageKeyVisual[] = useMemo(
-    () => drafts.map((draft, index) => stageVisual(draft, saved[index] ?? draft, state.keys.device_online)),
-    [drafts, saved, state.keys.device_online],
+  const calibrated = state.keys.profile?.calibrated ?? true;
+  const displayMode = state.settings.ui.keypad.display ?? "compact";
+
+  // 设备回读的 KEYMAP 名字必须与本地 layout 的 device_key 一致，否则一定是映射错了。
+  const namesKnown = state.keys.device?.names_known ?? false;
+  const keymapIssues = useMemo(
+    () => keymapMismatches(
+      layout.keys,
+      state.keys.device?.slots,
+      namesKnown,
+    ),
+    [state.keys.device, namesKnown],
   );
+
+  const displays: KeyDisplay[] = useMemo(
+    () => drafts.map((draft, keyId) => {
+      const slot = slotFor(keyId);
+      const display = deriveKeyDisplay(
+        {
+          keyId,
+          slot,
+          device: state.keys.device?.slots?.[slot],
+          saved: saved[keyId],
+          draft,
+          online: state.keys.device_online,
+          calibrated,
+          view,
+        },
+        t,
+      );
+      return displayMode === "detailed"
+        ? { ...display, sublabel: `${display.sublabel ? `${display.sublabel} · ` : ""}slot ${slot}` }
+        : display;
+    }),
+    [drafts, saved, state.keys.device, state.keys.device_online, calibrated, view, displayMode, t, slotFor],
+  );
+
+  const dimmed = useMemo(() => {
+    if (filter === "all") return [];
+    return displays
+      .filter((display) => {
+        if (filter === "mismatch") return display.badges.includes("mismatch");
+        if (filter === "refMissing") return display.badges.includes("refMissing");
+        return display.category === filter;
+      })
+      .map((display) => display.keyId);
+  }, [displays, filter]);
 
   const urlRenderer = runtime.rendererOverride === "2d" || runtime.rendererOverride === "3d" ? runtime.rendererOverride : null;
   const configuredRenderer = urlRenderer ?? state.settings.ui.keypad.renderer;
@@ -96,7 +180,11 @@ export function KeysPage() {
   const changeRoute = (route: KeyRoute) => {
     if (selected === null) return;
     pushUndo(selected);
-    setDrafts((current) => current.map((config, index) => (index === selected ? { ...config, route } : config)));
+    setDrafts((current) => current.map((config, index) => (
+      index === selected
+        ? { ...config, route, trigger: route === "host" ? config.trigger : "press" }
+        : config
+    )));
   };
 
   const discardCurrent = () => {
@@ -105,14 +193,28 @@ export function KeysPage() {
   };
 
   const applyCurrent = async () => {
-    if (selected === null || !selectedDraft) return;
+    if (selected === null || !selectedDraft || selectedSlot === null) return;
     const validation = validateKeyConfig(selectedDraft);
     if (!validation.ok) return;
     setSaving(true);
     try {
-      const result = await backend.applyKey(selected, selectedDraft);
+      const result = await backend.applyKey(selectedSlot, selected, selectedDraft);
       const target = t(`keys.panel.headerTarget.${result.target}`);
-      if (result.applied) {
+      if (result.error) {
+        push({
+          level: "danger",
+          titleKey: "keys.toast.failedTitle",
+          textKey: "keys.toast.failedText",
+          params: { key: `K${selected}`, detail: result.error },
+        });
+      } else if (result.queued) {
+        push({
+          level: "info",
+          titleKey: "keys.toast.queuedTitle",
+          textKey: "keys.toast.queuedText",
+          params: { key: `K${selected}` },
+        });
+      } else if (result.applied) {
         push({
           level: "success",
           titleKey: "keys.toast.appliedTitle",
@@ -120,7 +222,12 @@ export function KeysPage() {
           params: { key: `K${selected}`, target },
         });
       } else {
-        push({ level: "warning", titleKey: "keys.toast.savedLocalTitle", textKey: "keys.toast.savedLocalText" });
+        push({
+          level: "warning",
+          titleKey: "keys.toast.savedLocalTitle",
+          textKey: "keys.toast.savedLocalText",
+          params: { key: `K${selected}` },
+        });
       }
     } finally {
       setSaving(false);
@@ -148,7 +255,10 @@ export function KeysPage() {
     pushUndo(selected);
     setDrafts((current) => current.map((config, index) => (
       index === selected
-        ? { ...config, macro: [...config.macro, { id, kind: "keys", keys: "", holdMs: 20, delayMs: 30 }] }
+        ? {
+            ...config,
+            macro: [...config.macro, { id, kind: "keys", keys: "", delayMs: 30, report: "keyboard" }],
+          }
         : config
     )));
     setCaptureTarget({ type: "macroStep", stepId: id });
@@ -187,8 +297,8 @@ export function KeysPage() {
       keys: combo.label,
       usage: combo.usage,
       modifier: combo.modifier,
-      holdMs: 20,
       delayMs: 30,
+      report: "keyboard" as const,
     }));
     patchKey({ macro: [...selectedDraft.macro, ...steps] });
     setCaptureTarget(null);
@@ -222,12 +332,13 @@ export function KeysPage() {
   });
 
   const describeKey = (keyId: number) => {
-    const draft = drafts[keyId];
-    if (!draft) return `K${keyId}`;
-    const routeLabel = t(`keys.panel.route.${draft.route}`);
-    const stateLabel = isConfigured(draft) ? routeLabel : t("keys.legend.unconfigured");
-    const conflict = validateKeyConfig(draft).ok ? "" : `, ${t("keys.legend.conflict")}`;
-    return `${keyLabel(layout, keyId, locale)}, ${stateLabel}${conflict}`;
+    const display = displays[keyId];
+    if (!display) return `K${keyId}`;
+    const badgeText = display.badges
+      .filter((badge) => badge === "dirty" || badge === "mismatch" || badge === "refMissing")
+      .map((badge) => t(`keys.display.badge.${badge}`))
+      .join(" ");
+    return `${keyLabel(layout, keyId, locale)}, ${display.label}${badgeText ? `, ${badgeText}` : ""}`;
   };
 
   const changeRenderer = async (value: "auto" | "3d" | "2d") => {
@@ -237,21 +348,32 @@ export function KeysPage() {
     await backend.updateSettings({ ui: { keypad: { renderer: value } } });
   };
 
+  const changeDisplayMode = async (value: "compact" | "detailed") => {
+    await backend.updateSettings({ ui: { keypad: { display: value } } });
+  };
+
   return (
     <div className="page page--keys">
       <PageHeader
         title={t("keys.title")}
         subtitle={t("keys.subtitle")}
         badge={dirtyCount > 0 ? (
-          <span
-            className="tag tag--warning"
-            title={t("keys.panel.hints.unsavedAll")}
-          >
+          <span className="tag tag--warning" title={t("keys.panel.hints.unsavedAll")}>
             {t("keys.panel.footer.dirty", { count: dirtyCount })}
           </span>
         ) : null}
         actions={
           <>
+            <span className="topbar-label">{t("keys.stage.display")}</span>
+            <Segmented
+              ariaLabel={t("keys.stage.display")}
+              value={displayMode}
+              options={[
+                { value: "compact", label: t("keys.stage.compact") },
+                { value: "detailed", label: t("keys.stage.detailed") },
+              ]}
+              onChange={(value) => void changeDisplayMode(value as "compact" | "detailed")}
+            />
             <span className="topbar-label">{t("keys.stage.renderer")}</span>
             <Segmented
               ariaLabel={t("keys.stage.renderer")}
@@ -263,6 +385,9 @@ export function KeysPage() {
               ]}
               onChange={(value) => void changeRenderer(value)}
             />
+            <Button variant="secondary" size="sm" icon="refresh" onClick={() => void backend.pullKeys()}>
+              {t("keys.stage.pull")}
+            </Button>
             <IconButton
               icon="rotate"
               label={t("keys.stage.resetView")}
@@ -277,6 +402,33 @@ export function KeysPage() {
         {!state.keys.device_online ? (
           <Banner tone="warning" title={t("keys.panel.hints.offline")} />
         ) : null}
+        {!calibrated ? (
+          <Banner
+            tone="warning"
+            title={t("keys.stage.uncalibratedTitle")}
+            actions={(
+              <Button variant="secondary" size="sm" onClick={() => void backend.confirmLayout()}>
+                {t("keys.stage.confirmLayout")}
+              </Button>
+            )}
+          >
+            {t("keys.stage.uncalibratedText")}
+          </Banner>
+        ) : null}
+        {state.keys.profile?.error ? (
+          <Banner tone="danger" title={t("keys.stage.profileError")}>{state.keys.profile.error}</Banner>
+        ) : null}
+        {keymapIssues.length > 0 ? (
+          <Banner tone="danger" title={t("keys.stage.keymapMismatchTitle")}>
+            {t("keys.stage.keymapMismatchText", {
+              count: keymapIssues.length,
+              key: `KEY${keymapIssues[0]!.keyId}`,
+              expected: keymapIssues[0]!.expected,
+              actual: keymapIssues[0]!.actual,
+              slot: keymapIssues[0]!.slot,
+            })}
+          </Banner>
+        ) : null}
         {switchedTo2d ? <Banner tone="info" title={t("keys.stage.switched")} /> : null}
 
         <div className="keys-layout" style={panel.style}>
@@ -285,19 +437,45 @@ export function KeysPage() {
             title={t("keys.stage.title")}
             subtitle={t("keys.stage.hint")}
             actions={
-              <span className="tag">{resolvedRenderer === "3d" ? "3D" : "2D"}</span>
+              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                <Segmented
+                  ariaLabel={t("keys.stage.view")}
+                  value={view}
+                  options={[
+                    { value: "draft", label: t("keys.stage.viewDraft") },
+                    { value: "device", label: t("keys.stage.viewDevice") },
+                  ]}
+                  onChange={(value) => setView(value as "draft" | "device")}
+                />
+                <span className="tag">{resolvedRenderer === "3d" ? "3D" : "2D"}</span>
+              </div>
             }
             bodyClassName="stage-card__body"
             flush
           >
+            <div className="stage-filters" role="group" aria-label={t("keys.stage.filter")}>
+              {FILTERS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={`filter-chip${filter === option ? " is-active" : ""}`}
+                  aria-pressed={filter === option}
+                  onClick={() => setFilter(option)}
+                >
+                  {t(`keys.filter.${option}`)}
+                </button>
+              ))}
+            </div>
             <div className="stage-frame" key={`${resolvedRenderer}-${stageNonce}`}>
               {resolvedRenderer === "3d" ? (
                 <KeypadStage3D
                   layout={layout}
-                  visuals={visuals}
+                  displays={displays}
                   selected={selected}
                   onSelect={setSelected}
                   describeKey={describeKey}
+                  liveSlots={liveSlot === null ? [] : [liveSlot]}
+                  dimmedKeyIds={dimmed}
                   onUnavailable={() => {
                     setForce2d(true);
                     setSwitchedTo2d(true);
@@ -306,34 +484,48 @@ export function KeysPage() {
               ) : (
                 <KeypadStage2D
                   layout={layout}
-                  visuals={visuals}
+                  displays={displays}
                   selected={selected}
                   onSelect={setSelected}
                   describeKey={describeKey}
+                  liveSlots={liveSlot === null ? [] : [liveSlot]}
+                  dimmedKeyIds={dimmed}
                 />
               )}
             </div>
             <div className="stage-legend">
-              <span className="legend-item"><span className="legend-swatch legend-swatch--macro" />{t("keys.legend.deviceMacro")}</span>
-              <span className="legend-item"><span className="legend-swatch legend-swatch--host" />{t("keys.legend.host")}</span>
-              <span className="legend-item"><span className="legend-swatch legend-swatch--none" />{t("keys.legend.unconfigured")}</span>
-              <span className="legend-item"><span className="legend-swatch legend-swatch--conflict" />{t("keys.legend.conflict")}</span>
+              <span className="legend-item"><span className="legend-swatch legend-swatch--passthrough" />{t("keys.display.category.passthrough")}</span>
+              <span className="legend-item"><span className="legend-swatch legend-swatch--macro" />{t("keys.display.category.macro")}</span>
+              <span className="legend-item"><span className="legend-swatch legend-swatch--host" />{t("keys.display.category.action")}</span>
+              <span className="legend-item"><span className="legend-swatch legend-swatch--local" />{t("keys.display.category.local")}</span>
+              <span className="legend-item"><span className="legend-swatch legend-swatch--none" />{t("keys.display.category.none")}</span>
               <span className="legend-spacer" />
-              <span className="muted mono">{t("keys.stage.silkscreenPending")}</span>
+              <span className={`muted mono${keymapIssues.length > 0 ? " text-danger" : ""}`}>
+                {namesKnown
+                  ? keymapIssues.length > 0
+                    ? t("keys.stage.keymapMismatchShort", { count: keymapIssues.length })
+                    : t("keys.stage.keymapOk")
+                  : t("keys.stage.keymapUnknown")}
+              </span>
+              <span className="muted mono">· {t("keys.stage.liveHint")}</span>
             </div>
           </Card>
 
           <div className="resizable-panel key-panel-panel">
-          {selected === null || !selectedDraft || !selectedSaved ? (
+          {selected === null || !selectedDraft || !selectedSaved || selectedSlot === null ? (
             <Card className="key-panel key-panel--empty">
               <EmptyState icon="keyboard" title={t("keys.panel.emptyTitle")} text={t("keys.panel.emptyText")} />
             </Card>
           ) : (
             <KeyPanel
               keyId={selected}
+              slot={selectedSlot}
+              deviceKey={selectedEntry?.device_key}
+              device={selectedDevice}
               config={selectedDraft}
               saved={selectedSaved}
               online={state.keys.device_online}
+              writable={state.keys.device_online && (state.keys.device?.mtu_ok ?? true)}
               pendingPush={state.keys.pending_push}
               saving={saving}
               onChange={patchKey}

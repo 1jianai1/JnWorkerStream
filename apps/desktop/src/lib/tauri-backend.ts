@@ -6,15 +6,22 @@ import type {
   AppSettings,
   AppState,
   DeepPartial,
+  DeviceKeysState,
   InjectMode,
   InjectOutcome,
   KeyConfig,
+  KeyPressEvent,
   LinkState,
   LogDomain,
   LogEntry,
   LogLevel,
+  ProfileDto,
   VoicePhase,
 } from "./types";
+import { emptyKeyConfig } from "./keypad";
+import { KEYPAD_LAYOUT } from "./layout";
+import { keySlot } from "../features/keys/stage/types";
+import { resolveSlotMap } from "./device-slots";
 import {
   DEFAULT_SETTINGS,
   cloneSettings,
@@ -55,11 +62,34 @@ interface SnapshotDto {
   };
   voice: {
     enabled: boolean;
+    pending?: boolean;
     segments: number;
     interrupted: number;
     failures: number;
     last_text?: string;
   };
+  keys?: DeviceKeysState;
+}
+
+interface KeyEventDto {
+  revision: number;
+  seq: number;
+  slot: number;
+  action_id: number;
+  pressed: boolean;
+  synthetic: boolean;
+  duplicate: boolean;
+  dev_ms: number;
+  at_ms: number;
+}
+
+interface KeyActionDto {
+  revision: number;
+  slot: number;
+  action_id: number;
+  pressed: boolean;
+  executed: boolean;
+  note: string;
 }
 
 interface LinkStateEvent {
@@ -125,13 +155,25 @@ function commandError(error: unknown): string {
 export class TauriBackend implements Backend {
   private state: AppState;
   private readonly listeners = new Set<() => void>();
+  private readonly keyEventListeners = new Set<(event: KeyPressEvent) => void>();
   private unlisten: UnlistenFn[] = [];
   private refreshTimer?: number;
   private disposed = false;
+  /** 一次「启用语音」请求正在等 ASR sidecar 起来（快照此时仍是 enabled=false）。 */
+  private voiceTransition = false;
 
   constructor() {
     const initial = buildInitialState("default");
-    this.state = { ...initial.state, link: { state: "disconnected" } };
+    // 真实后端不能先展示 Mock 种子：profile 异步加载前先给 20 个空白槽。
+    this.state = {
+      ...initial.state,
+      link: { state: "disconnected" },
+      keys: {
+        ...initial.state.keys,
+        configs: KEYPAD_LAYOUT.keys.map(() => emptyKeyConfig()),
+        profile: { calibrated: false },
+      },
+    };
     void this.bootstrap();
   }
 
@@ -144,6 +186,9 @@ export class TauriBackend implements Backend {
       listen<FrameBatchEvent>("frame-batch", (event) => this.onFrameBatch(event.payload)),
       listen<VoiceResultEvent>("voice-result", (event) => this.onVoiceResult(event.payload)),
       listen<AppErrorEvent>("app-error", (event) => this.onAppError(event.payload)),
+      listen<DeviceKeysState>("keys-state", (event) => this.onKeysState(event.payload)),
+      listen<KeyEventDto>("key-event", (event) => this.onKeyEvent(event.payload)),
+      listen<KeyActionDto>("key-action", (event) => this.onKeyAction(event.payload)),
     ]);
     for (const result of settled) {
       if (result.status === "fulfilled") {
@@ -152,8 +197,49 @@ export class TauriBackend implements Backend {
         this.addLog("error", "app", `事件订阅失败：${commandError(result.reason)}`);
       }
     }
+    await this.loadProfile();
     await this.refresh();
     this.refreshTimer = window.setInterval(() => void this.refresh(), 1000);
+  }
+
+  /**
+   * 读取 `profiles/default.json` 并用它初始化 `keys.configs`。
+   *
+   * 真实后端以前直接用 Mock 种子，导致重启后配置"变回演示数据"；
+   * 现在本地 profile 是唯一基线，读取失败则退回空白配置（不显示演示宏）。
+   */
+  private async loadProfile(): Promise<void> {
+    try {
+      const profile = await invoke<ProfileDto>("profile_get");
+      const slotMap = resolveSlotMap(profile.layout, KEYPAD_LAYOUT);
+      this.commit({
+        keys: {
+          ...this.state.keys,
+          configs: configsFromProfile(profile, slotMap),
+          slot_by_key_id: slotMap,
+          profile: {
+            calibrated: profile.calibrated,
+            updated_at_ms: profile.updatedAtMs,
+          },
+        },
+      });
+      this.addLog(
+        "info",
+        "key",
+        `本地 profile 已加载：${Object.keys(profile.keys).length} 槽`,
+      );
+    } catch (error) {
+      const detail = commandError(error);
+      this.commit({
+        keys: {
+          ...this.state.keys,
+          configs: KEYPAD_LAYOUT.keys.map(() => emptyKeyConfig()),
+          slot_by_key_id: resolveSlotMap(undefined, KEYPAD_LAYOUT),
+          profile: { calibrated: false, error: detail },
+        },
+      });
+      this.addLog("error", "key", `本地 profile 读取失败：${detail}`);
+    }
   }
 
   dispose(): void {
@@ -225,6 +311,7 @@ export class TauriBackend implements Backend {
       voice: {
         ...this.state.voice,
         enabled: snapshot.voice.enabled,
+        pending: (snapshot.voice.pending ?? false) || this.voiceTransition,
         segments: snapshot.voice.segments,
         interrupted: snapshot.voice.interrupted,
         failures: snapshot.voice.failures,
@@ -236,6 +323,14 @@ export class TauriBackend implements Backend {
         ready: snapshot.voice.enabled,
         model_path: this.state.asr.model_path || this.state.settings.voice.asr.model_path,
       },
+      keys: snapshot.keys
+        ? {
+            ...this.state.keys,
+            device_online: snapshot.keys.online && snapshot.keys.link_up,
+            pending_push: snapshot.keys.pending,
+            device: snapshot.keys,
+          }
+        : this.state.keys,
       dropped_logs: this.state.dropped_logs + snapshot.transport.dropped,
     });
   }
@@ -347,6 +442,59 @@ export class TauriBackend implements Backend {
     this.addLog("error", "app", payload.message);
   }
 
+  private slotName(slot: number): string {
+    return this.state.keys.device?.slots?.[slot]?.name ?? `K${slot}`;
+  }
+
+  private onKeysState(payload: DeviceKeysState): void {
+    const previous = this.state.keys.device;
+    this.commit({
+      keys: {
+        ...this.state.keys,
+        device_online: payload.online && payload.link_up,
+        pending_push: payload.pending,
+        device: payload,
+      },
+    });
+    if (payload.last_error && payload.last_error !== previous?.last_error) {
+      this.addLog("error", "key", `设备配置：${payload.last_error}`);
+    }
+    if (payload.online && previous?.cfg_seq !== payload.cfg_seq) {
+      const present = payload.slots.filter((slot) => slot.present).length;
+      this.addLog("info", "key", `设备配置已同步 cfg_seq=${payload.cfg_seq}（${present}/20 槽）`);
+    }
+    if (previous && previous.pending > 0 && payload.pending === 0 && !payload.last_error) {
+      this.addLog("info", "key", "配置事务完成（SET → COMMIT → 回读一致）");
+    }
+  }
+
+  private onKeyEvent(payload: KeyEventDto): void {
+    const action = payload.pressed ? "按下" : "松开";
+    const flags = `${payload.synthetic ? " 合成" : ""}${payload.duplicate ? " 重发" : ""}`;
+    for (const listener of this.keyEventListeners) {
+      listener({
+        slot: payload.slot,
+        pressed: payload.pressed,
+        actionId: payload.action_id,
+        synthetic: payload.synthetic,
+        duplicate: payload.duplicate,
+      });
+    }
+    this.addLog(
+      "info",
+      "key",
+      `按键 ${this.slotName(payload.slot)}(slot=${payload.slot}) → action_id=${payload.action_id} ${action}${flags} dev_ms=${payload.dev_ms}`,
+    );
+  }
+
+  private onKeyAction(payload: KeyActionDto): void {
+    this.addLog(
+      payload.executed ? "info" : "warn",
+      "key",
+      `行为键 ${this.slotName(payload.slot)} → action_id=${payload.action_id} · ${payload.executed ? "已执行" : "未执行"} · ${payload.note}`,
+    );
+  }
+
   // -- 动作 -------------------------------------------------------------
 
   connect = async (): Promise<void> => {
@@ -450,18 +598,46 @@ export class TauriBackend implements Backend {
   };
 
   setVoiceEnabled = async (enabled: boolean): Promise<void> => {
-    this.commit({ voice: { ...this.state.voice, enabled } });
+    // 关闭：立即生效，快照会确认。
+    if (!enabled) {
+      this.voiceTransition = false;
+      this.commit({ voice: { ...this.state.voice, enabled: false, pending: false } });
+      try {
+        await invoke("voice_set_enabled", {
+          enabled: false,
+          modelPath: this.state.settings.voice.asr.model_path || null,
+        });
+        this.addLog("info", "voice", "语音链路已关闭");
+      } catch (error) {
+        this.addLog("error", "voice", `语音关闭失败：${commandError(error)}`);
+      }
+      await this.refresh();
+      return;
+    }
+
+    // 打开：首次要起 ASR sidecar + 加载模型 + 预热，3–60 s。期间快照里的
+    // `enabled` 仍是 false，所以必须单独跟踪「启动中」，否则 1 s 一次的快照
+    // 会把按钮瞬间打回未启用，用户以为没点上（F12：连点 4–5 次才成功）。
+    if (this.state.voice.enabled || this.state.voice.pending || this.voiceTransition) return;
+    this.voiceTransition = true;
+    this.commit({ voice: { ...this.state.voice, pending: true, last_error: undefined } });
     try {
       await invoke("voice_set_enabled", {
-        enabled,
+        enabled: true,
         modelPath: this.state.settings.voice.asr.model_path || null,
       });
-      this.addLog("info", "voice", enabled ? "语音链路已启用（首次会加载模型）" : "语音链路已关闭");
+      this.addLog("info", "voice", "语音链路已启用");
     } catch (error) {
-      this.commit({
-        voice: { ...this.state.voice, enabled: false, last_error: commandError(error) },
-      });
-      this.addLog("error", "voice", `语音启用失败：${commandError(error)}`);
+      const detail = commandError(error);
+      if (detail.startsWith("E_BUSY")) {
+        // 另一次启动还在进行中（并发点击/第二个窗口）：交给快照收敛。
+        this.addLog("info", "voice", "语音正在启动中，忽略重复请求");
+      } else {
+        this.commit({ voice: { ...this.state.voice, enabled: false, pending: false, last_error: detail } });
+        this.addLog("error", "voice", `语音启用失败：${detail}`);
+      }
+    } finally {
+      this.voiceTransition = false;
     }
     await this.refresh();
   };
@@ -487,9 +663,188 @@ export class TauriBackend implements Backend {
     this.addLog("warn", "voice", "重试识别尚未接入 Rust");
   };
 
-  applyKey = async (_keyId: number, config: KeyConfig): Promise<ApplyResult> => {
-    const pending = this.state.keys.pending_push + 1;
-    this.commit({ keys: { ...this.state.keys, pending_push: pending } });
-    return { target: config.route === "host" ? "host" : "both", applied: false, pending };
+  subscribeKeyEvent = (listener: (event: KeyPressEvent) => void): (() => void) => {
+    this.keyEventListeners.add(listener);
+    return () => this.keyEventListeners.delete(listener);
+  };
+
+  confirmLayout = async (): Promise<void> => {
+    const current = this.state.keys.slot_by_key_id ?? resolveSlotMap(undefined, KEYPAD_LAYOUT);
+    const layout: Record<string, number> = {};
+    for (const entry of KEYPAD_LAYOUT.keys) {
+      layout[String(entry.key_id)] = current[String(entry.key_id)] ?? keySlot(entry);
+    }
+    const profile = await invoke<ProfileDto>("profile_put_layout", { layout });
+    this.commit({
+      keys: {
+        ...this.state.keys,
+        slot_by_key_id: resolveSlotMap(profile.layout, KEYPAD_LAYOUT),
+        profile: {
+          calibrated: profile.calibrated,
+          updated_at_ms: profile.updatedAtMs,
+        },
+      },
+    });
+    this.addLog("info", "key", "已确认键位映射（KEYMAP 名字 → slot）");
+  };
+
+  applyKey = async (slot: number, keyId: number, config: KeyConfig): Promise<ApplyResult> => {
+    const target: ApplyResult["target"] = config.route === "host" ? "host" : "both";
+    let profile: ProfileDto;
+    try {
+      // 用户约定：点「应用」才写本地 profile；写盘成功后才动设备。
+      profile = await invoke<ProfileDto>("profile_put_key", { slot, key: config });
+    } catch (error) {
+      const detail = commandError(error);
+      this.addLog("error", "key", `本地 profile 保存失败（K${keyId} / slot ${slot}）：${detail}`);
+      return { target, applied: false, pending: this.state.keys.pending_push, error: detail };
+    }
+
+    const configs = [...this.state.keys.configs];
+    configs[keyId] = cloneKey(config);
+    this.commit({
+      keys: {
+        ...this.state.keys,
+        configs,
+        profile: {
+          calibrated: profile.calibrated,
+          updated_at_ms: profile.updatedAtMs,
+          error: undefined,
+        },
+      },
+    });
+    this.addLog("info", "key", `已保存到本地 profile：K${keyId}（slot ${slot}）`);
+
+    const device = this.state.keys.device;
+    const canPush = this.state.keys.device_online && (device?.mtu_ok ?? true);
+    if (!canPush) {
+      const pending = this.state.keys.pending_push + 1;
+      this.commit({ keys: { ...this.state.keys, pending_push: pending } });
+      return { target, applied: false, queued: false, pending };
+    }
+
+    try {
+      await invoke("keys_apply", { slot, config: toDeviceInput(slot, config) });
+      const pending = this.state.keys.pending_push + 1;
+      this.commit({ keys: { ...this.state.keys, pending_push: pending } });
+      this.addLog(
+        "info",
+        "key",
+        `已下发 K${keyId}（slot=${slot}）→ 等待 SET / COMMIT / 回读结果`,
+      );
+      return { target, applied: false, queued: true, pending };
+    } catch (error) {
+      const detail = commandError(error);
+      this.addLog("error", "key", `下发 K${keyId}（slot=${slot}）失败：${detail}`);
+      return { target, applied: false, pending: this.state.keys.pending_push, error: detail };
+    }
+  };
+
+  /** 从设备重新拉取 `INFO / KEYMAP / 20×GET`（结果走 `keys-state`）。 */
+  pullKeys = async (): Promise<void> => {
+    try {
+      await invoke("keys_pull");
+      this.addLog("info", "key", "已请求从设备重新拉取配置");
+    } catch (error) {
+      this.addLog("warn", "key", `拉取设备配置失败：${commandError(error)}`);
+    }
+  };
+}
+
+/** 深拷贝一份按键配置（避免草稿与已保存共享引用）。 */
+function cloneKey(config: KeyConfig): KeyConfig {
+  return JSON.parse(JSON.stringify(config)) as KeyConfig;
+}
+
+/**
+ * 把本地 profile 映射成按 `key_id` 索引的 `keys.configs`。
+ *
+ * profile 以固件 slot 为键；舞台以 `key_id` 索引，二者通过 `layout.json` 的 `slot` 关联。
+ * 没有配置的槽返回空白（`route: "none"`），而不是演示数据。
+ */
+function configsFromProfile(profile: ProfileDto, slotMap: Record<string, number>): KeyConfig[] {
+  return KEYPAD_LAYOUT.keys.map((entry) => {
+    const slot = slotMap[String(entry.key_id)] ?? keySlot(entry);
+    return normalizeKey(profile.keys[String(slot)]);
+  });
+}
+
+function normalizeKey(raw: KeyConfig | undefined): KeyConfig {
+  if (!raw) return emptyKeyConfig();
+  const base = emptyKeyConfig(raw.route ?? "none");
+  return {
+    ...base,
+    ...raw,
+    route: raw.route ?? "none",
+    name: raw.name,
+    usage: raw.usage ?? "",
+    modifier: raw.modifier ?? "none",
+    captureLabel: raw.captureLabel,
+    trigger: raw.trigger === "pressRelease" ? "pressRelease" : "press",
+    macro: (raw.macro ?? []).map((step) => ({
+      ...step,
+      keys: step.keys ?? "",
+      delayMs: step.delayMs ?? 0,
+      report: step.report === "consumer" ? "consumer" : "keyboard",
+    })),
+    action: { ...base.action, ...(raw.action ?? {}) },
+  };
+}
+
+/** 十六进制/十进制字符串 → 数字（空串、`none` 返回 undefined）。 */
+function parseNumber(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const text = value.trim();
+  if (!text || text.toLowerCase() === "none") return undefined;
+  const parsed = /^0x/i.test(text) ? Number.parseInt(text.slice(2), 16) : Number(text);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * UI `KeyConfig` → 下发 DTO（`kb-app` 的 `KeyConfigInput`）。
+ *
+ * 固件固定每步保持 20 ms；`delay` 步并入下一步的 `delay_ms`。
+ * `action_id` 当前约定等于 slot（固件只存编号，UI 不做独立注册表）。
+ */
+function toDeviceInput(slot: number, config: KeyConfig): Record<string, unknown> {
+  const route = config.route === "devicePassthrough"
+    ? "passthrough"
+    : config.route === "deviceMacro"
+      ? "macro"
+      : config.route;
+
+  const steps: Array<Record<string, unknown>> = [];
+  let pendingDelay = 0;
+  for (const step of config.macro) {
+    if (step.kind === "delay") {
+      // 固件没有"纯等待步"：把等待累加到下一个 keys 步的 delay_ms。
+      pendingDelay += step.delayMs || 0;
+      continue;
+    }
+    if (step.report === "consumer") {
+      steps.push({
+        delay_ms: (step.delayMs ?? 0) + pendingDelay,
+        report: "consumer",
+        usage: step.consumerUsage ?? 0,
+      });
+    } else {
+      const usage = step.usage ?? parseNumber(step.keys);
+      steps.push({
+        delay_ms: (step.delayMs ?? 0) + pendingDelay,
+        report: "keyboard",
+        mods: step.modifier ?? 0,
+        keys: usage ? [usage] : [],
+      });
+    }
+    pendingDelay = 0;
+  }
+
+  return {
+    route,
+    usage: parseNumber(config.usage),
+    modifier: parseNumber(config.modifier) ?? 0,
+    steps,
+    action_id: slot,
+    trigger_release: config.trigger === "pressRelease",
   };
 }

@@ -8,17 +8,42 @@
 //!
 //! 为什么不在 `src-tauri` 里写：本机拉不到 Tauri 依赖，写在壳里等于无法编译验证。
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use kb_action::{ActionSpec, Dispatcher, SystemRunner};
 use kb_audio::VoiceSession;
-use kb_protocol::{FrameParser, MAX_PAYLOAD, TYPE_AUDIO_CTL, TYPE_AUDIO_DATA};
+use kb_inject::{
+    InjectionActor, InjectionEvent, InjectionHandle, InjectionStatus,
+};
+use kb_profile::ProfileStore;
+use kb_protocol::{
+    FrameParser, MAX_PAYLOAD, TYPE_AUDIO_CTL, TYPE_AUDIO_DATA, TYPE_KB_CFG_RSP, TYPE_KB_EVENT,
+    TYPE_KB_EVENT_ACK,
+};
 use kb_transport::{
     BleCfg, BleTransport, LinkInfo, SidecarLaunch, Transport, TransportCfg, TransportEvent,
 };
-use kb_voice::{AsrClient, TextInjector, VoicePipeline, VoiceResult};
+use kb_voice::{
+    AsrClient, TextInjector, TranscribeFailure, Transcription, VoicePipeline, VoiceResult,
+};
 use serde::Serialize;
+
+pub mod devcfg;
+
+pub use devcfg::{
+    DevEvent, DeviceConfig, KeyConfigInput, KeysSnapshot, SlotSnapshot, StepInput,
+};
+pub use kb_profile::{Profile, ProfileAction, ProfileKey, ProfileStep};
+
+/// 本地 profile：读写器 + 内存副本（点「应用」才落盘）。
+struct ProfileContext {
+    store: ProfileStore,
+    profile: Profile,
+}
 
 /// 一次 `poll()` 里最多处理的事件数，避免单帧卡住调用方。
 pub const MAX_EVENTS_PER_POLL: usize = 512;
@@ -116,7 +141,39 @@ pub enum CoreEvent {
     LinkState(LinkSnapshot),
     FrameBatch(FrameBatch),
     VoiceResult(VoiceEvent),
+    /// 设备行为按键（`0x12`），已自动回 ACK。
+    KeyEvent(KeyEventPayload),
+    /// 设备配置镜像变化（拉取完成 / 下发校验通过 / 断链）。
+    KeysState(KeysSnapshot),
+    /// 行为键触发的上位机动作（本期只记录，不执行）。
+    KeyAction(KeyActionPayload),
     Error { revision: u64, message: String },
+}
+
+/// `key-event` 载荷（Tauri 事件名 `key-event`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyEventPayload {
+    pub revision: u64,
+    pub seq: u16,
+    pub slot: u8,
+    pub action_id: u8,
+    pub pressed: bool,
+    pub synthetic: bool,
+    /// 同一 seq 的重发（去重后仍会 ACK）。
+    pub duplicate: bool,
+    pub dev_ms: u32,
+    pub at_ms: u64,
+}
+
+/// `key-action` 载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyActionPayload {
+    pub revision: u64,
+    pub slot: u8,
+    pub action_id: u8,
+    pub pressed: bool,
+    pub executed: bool,
+    pub note: String,
 }
 
 impl CoreEvent {
@@ -130,6 +187,9 @@ impl CoreEvent {
             Self::LinkState(_) => "link-state",
             Self::FrameBatch(_) => "frame-batch",
             Self::VoiceResult(_) => "voice-result",
+            Self::KeyEvent(_) => "key-event",
+            Self::KeysState(_) => "keys-state",
+            Self::KeyAction(_) => "key-action",
             Self::Error { .. } => "app-error",
         }
     }
@@ -140,6 +200,9 @@ impl CoreEvent {
             Self::LinkState(value) => serde_json::to_value(value).ok(),
             Self::FrameBatch(value) => serde_json::to_value(value).ok(),
             Self::VoiceResult(value) => serde_json::to_value(value).ok(),
+            Self::KeyEvent(value) => serde_json::to_value(value).ok(),
+            Self::KeysState(value) => serde_json::to_value(value).ok(),
+            Self::KeyAction(value) => serde_json::to_value(value).ok(),
             Self::Error { revision, message } => {
                 Some(serde_json::json!({ "revision": revision, "message": message }))
             }
@@ -176,6 +239,11 @@ pub struct TransportSnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct VoiceSnapshot {
     pub enabled: bool,
+    /// 正在启动 ASR sidecar / 加载模型：此时 `enabled` 仍是 `false`。
+    ///
+    /// 首次启用要 3–60 s，期间 UI 必须能区分「没启用」和「正在启用」，
+    /// 否则 1 s 一次的快照会把按钮打回未启用（F12）。
+    pub pending: bool,
     pub segments: u64,
     pub interrupted: u64,
     pub failures: u64,
@@ -190,6 +258,8 @@ pub struct Snapshot {
     pub parser: ParserSnapshot,
     pub transport: TransportSnapshot,
     pub voice: VoiceSnapshot,
+    /// 设备按键配置镜像（P2f）。
+    pub keys: KeysSnapshot,
 }
 
 impl Default for LinkSnapshot {
@@ -208,18 +278,47 @@ impl Default for LinkSnapshot {
     }
 }
 
+/// 等 Actor 注入结果的语音段（`session_id` → 待回填的识别结果）。
+#[derive(Debug, Clone)]
+struct PendingVoice {
+    seg_id: i32,
+    text: String,
+    audio_ms: u64,
+    latency_ms: u64,
+}
+
 /// 应用核心。
 pub struct Core<I: TextInjector = kb_inject::Injector> {
     transport: BleTransport,
     parser: FrameParser,
     session: VoiceSession,
     voice: Option<VoicePipeline<I>>,
+    /// 「启用语音」的启动窗口：sidecar/模型加载在 Core 锁之外进行，
+    /// 这个标志让快照能告诉 UI「正在启动」，避免按钮被打回未启用。
+    voice_starting: bool,
+    /// 注入 Actor 句柄；存在时注入走独立线程，`VoicePipeline` 里的 injector 不再使用。
+    injection: Option<InjectionHandle>,
+    /// 持有 Actor 线程：`Core` 存活期间注入线程不退出。
+    injection_actor: Option<InjectionActor>,
+    /// 已提交但还没等到 Actor 结果的语音段。
+    pending: HashMap<u64, PendingVoice>,
+    /// 注入会话序号：每按一次 PTT +1，保证过期 `Final` 不会串到新会话。
+    session_seq: u64,
+    current_session: u64,
     link: LinkSnapshot,
     revision: u64,
     segments: u64,
     failures: u64,
     last_text: Option<String>,
     pending_frames: Vec<FrameBrief>,
+    /// 设备按键配置桥接（事务会话 + 设备镜像）。
+    devcfg: DeviceConfig,
+    /// 本地按键 profile；`None` 时相关命令返回 `E_PROFILE_DISABLED`（单测不依赖磁盘）。
+    profile: Option<ProfileContext>,
+    /// HOST 动作执行器（独立线程；HOST 路由即执行）。
+    actions: Dispatcher,
+    /// 不在 `poll()` 里产生、但下一次 `poll()` 要带出的事件（例如 `connect_ble` 成功后）。
+    pending_dev_events: Vec<DevEvent>,
     /// 取消令牌：命令层可以在**不拿 Core 锁**的情况下置位，从而打断「连接中」的等待。
     cancel: Arc<AtomicBool>,
     connect_timeout: Duration,
@@ -235,12 +334,22 @@ impl<I: TextInjector> Core<I> {
             parser: FrameParser::new(MAX_PAYLOAD),
             session: VoiceSession::new(),
             voice: None,
+            voice_starting: false,
+            injection: None,
+            injection_actor: None,
+            pending: HashMap::new(),
+            session_seq: 0,
+            current_session: 0,
             link: LinkSnapshot::default(),
             revision: 0,
             segments: 0,
             failures: 0,
             last_text: None,
             pending_frames: Vec::new(),
+            devcfg: DeviceConfig::new(),
+            profile: None,
+            actions: Dispatcher::start(Box::new(SystemRunner)),
+            pending_dev_events: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             connect_timeout: Self::DEFAULT_CONNECT_TIMEOUT,
         }
@@ -260,10 +369,46 @@ impl<I: TextInjector> Core<I> {
     /// 挂上语音链路（ASR 客户端 + 注入器）；`None` 表示只收不识别。
     pub fn attach_voice(&mut self, client: AsrClient, injector: I) {
         self.voice = Some(VoicePipeline::new(client, injector));
+        self.voice_starting = false;
     }
 
     pub fn detach_voice(&mut self) {
         self.voice = None;
+        self.voice_starting = false;
+        // 语音关了就不该再接受注入：Actor 一起停掉。
+        self.detach_injection();
+    }
+
+    /// 标记「正在启动语音」。命令层在 `spawn_blocking` 前后各调一次。
+    pub fn set_voice_starting(&mut self, starting: bool) {
+        self.voice_starting = starting;
+    }
+
+    pub fn voice_starting(&self) -> bool {
+        self.voice_starting
+    }
+
+    /// 挂上注入 Actor：之后的 `Final` 由独立线程执行，注入不再占用 `Core` 锁与 poller。
+    ///
+    /// 注入模式与后端的初始值由调用方（`src-tauri`）决定；运行期切换见后续
+    /// `set_injection_mode` 命令（Phase 2）。
+    pub fn attach_injection(&mut self, actor: InjectionActor) {
+        self.injection = Some(actor.handle());
+        self.injection_actor = Some(actor);
+    }
+
+    /// 停用 Actor。`shutdown_background` 不等待线程退出，避免 UI 线程被注入的 sleep 拖住。
+    pub fn detach_injection(&mut self) {
+        self.injection = None;
+        self.pending.clear();
+        if let Some(actor) = self.injection_actor.take() {
+            actor.shutdown_background();
+        }
+    }
+
+    /// 最近一次的注入状态（Actor 未挂载时为 `None`）。
+    pub fn injection_status(&self) -> Option<InjectionStatus> {
+        self.injection.as_ref().map(InjectionHandle::status)
     }
 
     pub fn voice_enabled(&self) -> bool {
@@ -305,6 +450,8 @@ impl<I: TextInjector> Core<I> {
         match result {
             Ok(link) => {
                 self.apply_link(&link);
+                self.pending_dev_events
+                    .extend(self.devcfg.on_link_up(link.mtu));
                 Ok(link)
             }
             Err(error) => {
@@ -325,6 +472,8 @@ impl<I: TextInjector> Core<I> {
             kind: "ble",
             ..LinkSnapshot::default()
         };
+        self.pending_dev_events
+            .extend(self.devcfg.on_link_down());
         result
     }
 
@@ -342,7 +491,11 @@ impl<I: TextInjector> Core<I> {
 
     /// 驱动一次：把传输层事件转成核心事件。调用方按 10–50 ms 周期调用。
     pub fn poll(&mut self) -> Vec<CoreEvent> {
-        let mut events = Vec::new();
+        // 先收 Actor 的注入结果：它可能在上一次 poll 之后完成。
+        let mut events = self.drain_injection_events();
+        // `connect_ble` 里已经排好的设备配置事件（拉取握手）。
+        let pending = std::mem::take(&mut self.pending_dev_events);
+        events.extend(self.emit_dev_events(pending));
         let transport_events = self.transport.events();
         for event in transport_events.into_iter().take(MAX_EVENTS_PER_POLL) {
             match event {
@@ -358,6 +511,8 @@ impl<I: TextInjector> Core<I> {
                         kind: "ble",
                         ..self.link.clone()
                     }));
+                    let dev = self.devcfg.on_link_down();
+                    events.extend(self.emit_dev_events(dev));
                     let _ = reason;
                 }
                 TransportEvent::Reconnecting { attempt, delay_ms } => {
@@ -379,6 +534,9 @@ impl<I: TextInjector> Core<I> {
                         kind: "ble",
                         ..self.link.clone()
                     }));
+                    // 重连后先重新拉取设备配置，避免拿旧镜像覆盖。
+                    let dev = self.devcfg.on_link_up(link.mtu);
+                    events.extend(self.emit_dev_events(dev));
                 }
                 TransportEvent::Error(error) => {
                     self.bump();
@@ -390,12 +548,131 @@ impl<I: TextInjector> Core<I> {
                 }
             }
         }
+
+        // 设备配置事务：每次 poll 最多推进一帧（不阻塞音频/语音）。
+        let tick = self.devcfg.tick(now_ms());
+        if let Some(frame) = tick.tx {
+            if let Err(error) = self.transport.write_frame(&frame) {
+                // 写失败不致命：会话会在超时后重发或最终失败。
+                self.link.last_error = Some(error.message());
+            }
+        }
+        events.extend(self.emit_dev_events(tick.events));
+
+        // 动作执行结果（独立线程跑完的）在这里统一带出。
+        while let Some(result) = self.actions.try_recv() {
+            let revision = self.bump();
+            events.push(CoreEvent::KeyAction(KeyActionPayload {
+                revision,
+                slot: result.slot,
+                action_id: result.action_id,
+                pressed: true,
+                executed: result.ok,
+                note: format!("{}（{} ms）", result.detail, result.elapsed_ms),
+            }));
+        }
+
         if !self.pending_frames.is_empty() {
             events.push(CoreEvent::FrameBatch(FrameBatch {
                 revision: self.revision,
                 dropped: 0,
                 frames: std::mem::take(&mut self.pending_frames),
             }));
+        }
+        // 本次 poll 里刚完成的识别可能已经把 `Final` 交给 Actor，再收一次。
+        events.extend(self.drain_injection_events());
+        events
+    }
+
+    /// 把设备配置层的内部事件转成 `CoreEvent`（统一在这里加 `revision`）。
+    fn emit_dev_events(&mut self, dev_events: Vec<DevEvent>) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        for event in dev_events {
+            match event {
+                DevEvent::KeyEvent {
+                    seq,
+                    slot,
+                    action_id,
+                    pressed,
+                    synthetic,
+                    dev_ms,
+                    duplicate,
+                } => {
+                    let revision = self.bump();
+                    let at_ms = now_ms();
+                    events.push(CoreEvent::KeyEvent(KeyEventPayload {
+                        revision,
+                        seq,
+                        slot,
+                        action_id,
+                        pressed,
+                        synthetic,
+                        duplicate,
+                        dev_ms,
+                        at_ms,
+                    }));
+                }
+                DevEvent::State => {
+                    let revision = self.bump();
+                    let mut keys = self.devcfg.snapshot();
+                    keys.revision = revision;
+                    events.push(CoreEvent::KeysState(keys));
+                }
+                DevEvent::Error(message) => {
+                    let revision = self.bump();
+                    events.push(CoreEvent::Error { revision, message });
+                }
+                DevEvent::Action {
+                    slot,
+                    action_id,
+                    pressed,
+                } => {
+                    let revision = self.bump();
+                    let mut payload = KeyActionPayload {
+                        revision,
+                        slot,
+                        action_id,
+                        pressed,
+                        executed: false,
+                        note: String::new(),
+                    };
+
+                    if !pressed {
+                        payload.note = "松开事件，不执行动作".to_string();
+                    } else {
+                        let action = self
+                            .profile
+                            .as_ref()
+                            .and_then(|ctx| ctx.profile.keys.get(&slot))
+                            .map(|key| key.action.clone())
+                            .filter(|action| !action.target.trim().is_empty());
+                        match action {
+                            Some(action) => {
+                                let spec = ActionSpec::new(
+                                    action.kind,
+                                    action.target,
+                                    action.args,
+                                    action.shell,
+                                    action.timeout_ms,
+                                );
+                                match self.actions.dispatch(slot, action_id, spec) {
+                                    Ok(()) => {
+                                        // 结果在下一个 poll 里以 `key-action` 返回，避免刷两条日志。
+                                        continue;
+                                    }
+                                    Err(reason) => {
+                                        payload.note = format!("动作未执行：{reason}");
+                                    }
+                                }
+                            }
+                            None => {
+                                payload.note = "本地 profile 没有该槽的动作定义".to_string();
+                            }
+                        }
+                    }
+                    events.push(CoreEvent::KeyAction(payload));
+                }
+            }
         }
         events
     }
@@ -416,16 +693,44 @@ impl<I: TextInjector> Core<I> {
                 at_ms,
             });
             match frame.ty {
+                TYPE_KB_CFG_RSP | TYPE_KB_EVENT | TYPE_KB_EVENT_ACK => {
+                    let out = self.devcfg.on_frame(&frame);
+                    if let Some(ack) = out.ack {
+                        if let Err(error) = self.transport.write_frame(&ack) {
+                            // ACK 写失败不致命：设备会重发，下次再 ACK。
+                            self.link.last_error = Some(error.message());
+                        }
+                    }
+                    events.extend(self.emit_dev_events(out.events));
+                }
                 TYPE_AUDIO_CTL => {
-                    // PTT 按下（ev=0）时先记下当前前台窗口：识别结果 1–3 s 后才回来，
-                    // 期间用户可能点回上位机，注入时要能切回他说话时的目标窗口。
-                    if frame.payload.first() == Some(&0) {
-                        if let Some(pipeline) = self.voice.as_mut() {
+                    // 录音期间让出链路：只重发在途请求，不发起新的配置请求。
+                    let recording = frame.payload.first() == Some(&0);
+                    self.devcfg.set_paused(recording);
+                    // PTT 按下（ev=0）：开一个新的注入会话。Actor 模式下由它自己记录
+                    // 目标窗口；同步模式下仍由 `Injector` 记录。
+                    if recording {
+                        if self.injection.is_some() {
+                            self.session_seq += 1;
+                            self.current_session = self.session_seq;
+                            let session = self.current_session;
+                            if let Some(handle) = &self.injection {
+                                if let Err(error) = handle.start(session) {
+                                    let revision = self.bump();
+                                    events.push(CoreEvent::Error {
+                                        revision,
+                                        message: format!("注入线程不可用：{error}"),
+                                    });
+                                }
+                            }
+                        } else if let Some(pipeline) = self.voice.as_mut() {
                             pipeline.begin_segment();
                         }
                     }
                     if let Some(segment) = self.session.on_ctl_frame(&frame, at_ms) {
-                        completed.push(self.handle_segment(&segment));
+                        if let Some(result) = self.handle_segment(&segment) {
+                            completed.push(result);
+                        }
                     }
                 }
                 TYPE_AUDIO_DATA => {
@@ -438,11 +743,88 @@ impl<I: TextInjector> Core<I> {
         for result in completed {
             events.push(self.voice_event(result));
         }
+        // Actor 的注入可能在这次 `ingest()` 内就完成（fake/短文本），顺手收掉。
+        events.extend(self.drain_injection_events());
         events
     }
 
-    fn handle_segment(&mut self, segment: &kb_audio::AudioSegment) -> VoiceResult {
+    /// 段结束：同步模式当场识别+注入；Actor 模式只做识别，把文本交给注入线程。
+    ///
+    /// 返回 `None` 表示「结果稍后由 Actor 事件回填」，这次不产出 `voice.result`。
+    fn handle_segment(&mut self, segment: &kb_audio::AudioSegment) -> Option<VoiceResult> {
         self.segments += 1;
+        if self.injection.is_none() {
+            return Some(self.handle_segment_sync(segment));
+        }
+
+        let session = self.current_session;
+        let transcription = match self.voice.as_mut() {
+            Some(pipeline) => match pipeline.transcribe(segment) {
+                Ok(value) => value,
+                Err(TranscribeFailure::EmptyAudio) => {
+                    self.failures += 1;
+                    return Some(VoiceResult::skipped(segment.seg_id, "empty_audio"));
+                }
+                Err(TranscribeFailure::Asr(error)) => {
+                    self.failures += 1;
+                    return Some(VoiceResult::failed(segment.seg_id, error));
+                }
+            },
+            None => return Some(VoiceResult::skipped(segment.seg_id, "voice_disabled")),
+        };
+        let Transcription {
+            text,
+            audio_ms,
+            latency_ms,
+            ..
+        } = transcription;
+
+        if text.trim().is_empty() {
+            self.failures += 1;
+            return Some(VoiceResult {
+                seg_id: segment.seg_id,
+                text,
+                audio_ms,
+                latency_ms,
+                injected: None,
+                note: Some("empty_text".to_string()),
+            });
+        }
+
+        self.pending.insert(
+            session,
+            PendingVoice {
+                seg_id: segment.seg_id,
+                text: text.clone(),
+                audio_ms,
+                latency_ms,
+            },
+        );
+        self.last_text = Some(text.clone());
+
+        match self.injection.as_ref().map(|handle| handle.final_text(session, &text)) {
+            Some(Err(error)) => {
+                self.failures += 1;
+                self.pending.remove(&session);
+                Some(VoiceResult {
+                    seg_id: segment.seg_id,
+                    text: text.clone(),
+                    audio_ms,
+                    latency_ms,
+                    injected: Some(kb_inject::InjectOutcome::failure(
+                        "none",
+                        text.chars().count(),
+                        format!("注入队列不可用：{error}"),
+                    )),
+                    note: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// 旧的同步路径（未挂 Actor 时使用，测试与降级用）。
+    fn handle_segment_sync(&mut self, segment: &kb_audio::AudioSegment) -> VoiceResult {
         match self.voice.as_mut() {
             Some(pipeline) => {
                 let result = pipeline.handle_segment(segment);
@@ -456,6 +838,31 @@ impl<I: TextInjector> Core<I> {
             }
             None => VoiceResult::skipped(segment.seg_id, "voice_disabled"),
         }
+    }
+
+    /// 把 Actor 的 `Injected` 事件回填成 `voice.result`（其余事件留给 Phase 2 的注入状态事件）。
+    fn drain_injection_events(&mut self) -> Vec<CoreEvent> {
+        let Some(handle) = self.injection.clone() else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for event in handle.try_drain() {
+            if let InjectionEvent::Injected(injected) = event {
+                let Some(pending) = self.pending.remove(&injected.session_id) else {
+                    continue;
+                };
+                let result = VoiceResult {
+                    seg_id: pending.seg_id,
+                    text: pending.text,
+                    audio_ms: pending.audio_ms,
+                    latency_ms: pending.latency_ms,
+                    injected: Some(injected.outcome),
+                    note: None,
+                };
+                events.push(self.voice_event(result));
+            }
+        }
+        events
     }
 
     fn voice_event(&mut self, result: VoiceResult) -> CoreEvent {
@@ -531,12 +938,112 @@ impl<I: TextInjector> Core<I> {
             },
             voice: VoiceSnapshot {
                 enabled: self.voice.is_some(),
+                pending: self.voice_starting,
                 segments: self.segments,
                 interrupted: self.session.interrupted(),
                 failures: self.failures,
                 last_text: self.last_text.clone(),
             },
+            keys: self.keys_snapshot(),
         }
+    }
+
+    /// `keys.get_state` / `keys-state` 的载荷（revision 与核心一致）。
+    pub fn keys_snapshot(&self) -> KeysSnapshot {
+        let mut keys = self.devcfg.snapshot();
+        keys.revision = self.revision;
+        keys
+    }
+
+    /// `keys.pull`：重新拉取 INFO / KEYMAP / 20×GET。
+    pub fn keys_pull(&mut self) -> Result<(), String> {
+        self.devcfg.pull().map_err(|error| error.to_string())
+    }
+
+    /// `keys.apply`：单槽下发（SET → COMMIT → 回读校验，结果走 `keys-state`）。
+    pub fn keys_apply(&mut self, slot: u8, input: &KeyConfigInput) -> Result<(), String> {
+        self.devcfg
+            .apply(slot, input)
+            .map_err(|error| error.to_string())
+    }
+
+    /// `keys.commit`：把 RAM 里的配置落盘。
+    pub fn keys_commit(&mut self) -> Result<(), String> {
+        self.devcfg.commit().map_err(|error| error.to_string())
+    }
+
+    /// `keys.reset`：恢复出厂默认（会随后自动 COMMIT）。
+    pub fn keys_reset(&mut self) -> Result<(), String> {
+        self.devcfg.reset().map_err(|error| error.to_string())
+    }
+
+    // -- 本地 profile（profiles/default.json） --------------------------
+
+    /// 挂载 profile 文件并读入内存。返回损坏备份路径（若有），供命令层提示用户。
+    ///
+    /// 只读不写：首次运行不会凭空创建 `default.json`（用户点「应用」才写）。
+    pub fn attach_profile(&mut self, store: ProfileStore) -> Result<Option<PathBuf>, String> {
+        let loaded = store.load().map_err(|error| error.to_string())?;
+        self.profile = Some(ProfileContext {
+            store,
+            profile: loaded.profile,
+        });
+        Ok(loaded.backup)
+    }
+
+    /// 当前 profile 副本；未挂载时返回 `E_PROFILE_DISABLED`。
+    pub fn profile_snapshot(&self) -> Result<Profile, String> {
+        self.profile
+            .as_ref()
+            .map(|context| context.profile.clone())
+            .ok_or_else(|| "E_PROFILE_DISABLED: 本地 profile 未初始化".to_string())
+    }
+
+    /// 写入一个槽位并立即落盘（点「应用」时调用）。
+    pub fn profile_put_key(&mut self, slot: u8, key: ProfileKey) -> Result<Profile, String> {
+        let context = self
+            .profile
+            .as_mut()
+            .ok_or_else(|| "E_PROFILE_DISABLED: 本地 profile 未初始化".to_string())?;
+        context
+            .profile
+            .put_key(slot, key)
+            .map_err(|error| error.to_string())?;
+        context
+            .store
+            .save(&context.profile)
+            .map_err(|error| error.to_string())?;
+        Ok(context.profile.clone())
+    }
+
+    /// 保存键位标定表（`key_id -> slot`）并落盘。
+    pub fn profile_put_layout(
+        &mut self,
+        layout: std::collections::BTreeMap<u8, u8>,
+    ) -> Result<Profile, String> {
+        let context = self
+            .profile
+            .as_mut()
+            .ok_or_else(|| "E_PROFILE_DISABLED: 本地 profile 未初始化".to_string())?;
+        context
+            .profile
+            .put_layout(layout)
+            .map_err(|error| error.to_string())?;
+        context
+            .store
+            .save(&context.profile)
+            .map_err(|error| error.to_string())?;
+        Ok(context.profile.clone())
+    }
+
+    /// 替换动作执行后端（单测/调试用；生产用 `SystemRunner`）。
+    pub fn set_action_runner(&mut self, runner: Box<dyn kb_action::Runner>) {
+        self.actions = Dispatcher::start(runner);
+    }
+
+    /// 调试：是否自动回 `EVENT_ACK`（默认开）。
+    pub fn keys_set_ack(&mut self, auto: bool) {
+        self.devcfg.set_ack_auto(auto);
     }
 }
 
@@ -554,4 +1061,93 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod action_dispatch_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct FakeRunner(Arc<AtomicUsize>);
+
+    impl kb_action::Runner for FakeRunner {
+        fn run(&self, spec: &kb_action::ActionSpec) -> Result<String, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(format!("fake {}", spec.target))
+        }
+    }
+
+    fn core_with_profile(label: &str) -> (Core, Arc<AtomicUsize>) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("kb-app-action-{label}-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut core: Core = Core::new(SidecarLaunch::default());
+        core.attach_profile(ProfileStore::new(dir.join("default.json")))
+            .unwrap();
+        core.profile_put_key(
+            6,
+            ProfileKey {
+                route: "host".to_string(),
+                action: ProfileAction {
+                    kind: "launch".to_string(),
+                    target: "fake.exe".to_string(),
+                    ..ProfileAction::default()
+                },
+                ..ProfileKey::default()
+            },
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        core.set_action_runner(Box::new(FakeRunner(calls.clone())));
+        (core, calls)
+    }
+
+    #[test]
+    fn host_action_is_dispatched_without_blocking() {
+        let (mut core, calls) = core_with_profile("enabled");
+        let events = core.emit_dev_events(vec![DevEvent::Action {
+            slot: 6,
+            action_id: 6,
+            pressed: true,
+        }]);
+        assert!(events.is_empty(), "动作结果应异步返回，不阻塞 poll");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut result = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(next) = core.actions.try_recv() {
+                result = Some(next);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let result = result.expect("动作结果超时");
+        assert!(result.ok);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn missing_local_action_is_reported() {
+        let (mut core, calls) = core_with_profile("missing");
+        let events = core.emit_dev_events(vec![DevEvent::Action {
+            slot: 7,
+            action_id: 7,
+            pressed: true,
+        }]);
+        match events.as_slice() {
+            [CoreEvent::KeyAction(payload)] => {
+                assert!(!payload.executed);
+                assert!(payload.note.contains("没有该槽"));
+            }
+            other => panic!("应只产生一条 key-action，实际 {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
 }

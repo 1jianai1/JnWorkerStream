@@ -15,6 +15,23 @@
 
 .keypad-stage--2d {
   background: var(--jn-color-surface-card);
+  gap: 12px;
+}
+
+.keypad-stage__board {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.keypad-stage__board .keypad-svg {
+  flex: 1;
+  min-width: 0;
 }
 
 .keypad-svg {
@@ -70,6 +87,24 @@
   user-select: none;
 }
 
+.keycap-label--semantic {
+  font: 600 18px/1.1 var(--jn-font-ui);
+}
+
+.keycap-silkscreen {
+  fill: var(--jn-color-ash);
+  font: 500 11px/1 var(--jn-font-ui);
+  pointer-events: none;
+  user-select: none;
+}
+
+.keycap-sublabel {
+  fill: var(--jn-color-mute);
+  font: var(--jn-font-caption);
+  pointer-events: none;
+  user-select: none;
+}
+
 .keycap-selected {
   fill: color-mix(in srgb, var(--jn-color-info) 12%, transparent);
   stroke: none;
@@ -81,11 +116,15 @@
 }
 
 .keycap-dot--macro {
-  fill: var(--jn-color-voice);
+  fill: var(--jn-color-body);
 }
 
-.keycap-dot--host {
+.keycap-dot--action {
   fill: var(--jn-color-info);
+}
+
+.keycap-dot--local {
+  fill: var(--jn-color-voice);
 }
 
 .keycap-conflict {
@@ -93,9 +132,190 @@
   pointer-events: none;
 }
 
+.keycap-mismatch {
+  fill: var(--jn-color-warning);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
 .keycap-dirty {
   fill: var(--jn-color-primary);
   pointer-events: none;
+}
+
+.keycap-group.is-live .keycap {
+  fill: color-mix(in srgb, var(--jn-color-voice) 12%, var(--jn-color-surface-card));
+  stroke: var(--jn-color-voice);
+}
+
+.keycap-group.is-dimmed,
+.encoder-event.is-dimmed {
+  opacity: 0.18;
+  transition: opacity var(--jn-duration) var(--jn-ease);
+}
+
+/* EC11 旋钮岛：与键帽共用语义/选中/角标，只是几何不同。 */
+.encoder-island {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 148px;
+  flex: 0 0 auto;
+  padding: 10px;
+  border: 1px solid var(--jn-color-hairline);
+  border-radius: var(--jn-radius-md);
+  background: var(--jn-color-surface-doc);
+}
+
+.encoder-island__knob {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 2px;
+  border-radius: 50%;
+  border: 1px solid var(--jn-color-hairline);
+  background: var(--jn-color-surface-card);
+}
+
+.encoder-island__ring {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 1px dashed var(--jn-color-ash);
+}
+
+.encoder-island__notch {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  width: 2px;
+  height: 10px;
+  margin-left: -1px;
+  background: var(--jn-color-body);
+  border-radius: 1px;
+}
+
+.encoder-island__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.encoder-event {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--jn-radius-sm);
+  background: var(--jn-color-surface-card);
+  color: var(--jn-color-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.encoder-event:hover {
+  border-color: var(--jn-color-hairline);
+}
+
+.encoder-event.is-selected {
+  border-color: var(--jn-color-info);
+  background: var(--jn-color-info-soft);
+}
+
+.encoder-event.is-live {
+  border-color: var(--jn-color-voice);
+  background: color-mix(in srgb, var(--jn-color-voice) 10%, var(--jn-color-surface-card));
+}
+
+.encoder-event__axis {
+  width: 16px;
+  text-align: center;
+  color: var(--jn-color-mute);
+  font-size: 14px;
+}
+
+.encoder-event__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.encoder-event__label {
+  font: 600 12px/1.3 var(--jn-font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.encoder-event__meta {
+  font: var(--jn-font-caption);
+  color: var(--jn-color-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.encoder-event__badge {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+}
+
+.encoder-event__badge--danger {
+  background: var(--jn-color-danger);
+}
+
+.encoder-event__badge--dirty {
+  background: var(--jn-color-primary);
+}
+
+/* 筛选 chips：不匹配的键降透明度而不是隐藏，保留空间记忆。 */
+.stage-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px 0;
+}
+
+.filter-chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--jn-color-hairline);
+  border-radius: 999px;
+  background: var(--jn-color-surface-card);
+  color: var(--jn-color-body);
+  font: 500 12px/1 var(--jn-font-ui);
+  cursor: pointer;
+}
+
+.filter-chip:hover {
+  border-color: var(--jn-color-body);
+}
+
+.filter-chip.is-active {
+  border-color: var(--jn-color-info);
+  background: var(--jn-color-info-soft);
+  color: var(--jn-color-ink);
+}
+
+/* 3D host 与旋钮岛并排：canvas 只占左侧，避免岛压住键帽。 */
+.keypad-stage--3d {
+  flex-direction: row;
+  gap: 10px;
+}
+
+.keypad-3d-host {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
 }
 
 /* 3D */
@@ -133,6 +353,19 @@
   white-space: nowrap;
 }
 
+.key3d-label__caption {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.1;
+}
+
+.key3d-label__sub {
+  font: var(--jn-font-caption);
+  font-weight: 500;
+  color: var(--jn-color-mute);
+}
+
 .key3d-label:hover {
   background: var(--jn-color-surface-soft);
 }
@@ -155,11 +388,58 @@
 }
 
 .key3d-label__dot--macro {
+  background: var(--jn-color-body);
+}
+
+.key3d-label__dot--action {
+  background: var(--jn-color-info);
+}
+
+.key3d-label__dot--local {
   background: var(--jn-color-voice);
 }
 
-.key3d-label__dot--host {
-  background: var(--jn-color-info);
+.key3d-label__mismatch {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--jn-color-warning);
+  display: inline-block;
+}
+
+.key3d-label.is-live {
+  background: color-mix(in srgb, var(--jn-color-voice) 16%, var(--jn-color-surface-card));
+  outline: 1px solid var(--jn-color-voice);
+}
+
+.key3d-label.is-dimmed {
+  opacity: 0.18;
+}
+
+/* 右栏「设备现状」四宫格。 */
+.key-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.key-facts > div {
+  min-width: 0;
+}
+
+.key-facts dt {
+  color: var(--jn-color-mute);
+  font: var(--jn-font-caption);
+}
+
+.key-facts dd {
+  margin: 2px 0 0;
+  color: var(--jn-color-ink);
+  font: 600 13px/1.3 var(--jn-font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .key3d-label__conflict {

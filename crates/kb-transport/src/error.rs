@@ -26,6 +26,8 @@ pub enum TransportError {
     DeviceNotFound { detail: String },
     /// BLE 连接超时。
     ConnectTimeout { detail: String },
+    /// 设备已连上，但 GATT 数据库里没有私有服务（常见：另一个上位机占用）。
+    GattUnavailable { detail: String },
     /// 用户主动取消（例如连接中点了「终止连接」）。
     Cancelled,
     /// 单帧超过链路 payload 上限（ADR-011）。
@@ -49,6 +51,7 @@ impl TransportError {
             Self::Io { .. } => "E_IO",
             Self::DeviceNotFound { .. } => "E_BLE_DEVICE_NOT_FOUND",
             Self::ConnectTimeout { .. } => "E_BLE_CONNECT_TIMEOUT",
+            Self::GattUnavailable { .. } => "E_BLE_GATT_UNAVAILABLE",
             Self::Cancelled => "E_CANCELLED",
             Self::PayloadTooLarge { .. } => "E_PAYLOAD_TOO_LARGE",
             Self::Sidecar { .. } => "E_SIDECAR_UNAVAILABLE",
@@ -90,6 +93,7 @@ impl TransportError {
             Self::Io { detail } => detail.clone(),
             Self::DeviceNotFound { detail } => format!("未发现 BLE 设备：{detail}"),
             Self::ConnectTimeout { detail } => format!("BLE 连接超时：{detail}"),
+            Self::GattUnavailable { detail } => detail.clone(),
             Self::Cancelled => "操作已取消".to_string(),
             Self::PayloadTooLarge { len, max } => {
                 format!("单帧 {len} B 超过链路上限 {max} B（BLE 不分片）")

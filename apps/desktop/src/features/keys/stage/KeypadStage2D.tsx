@@ -1,20 +1,47 @@
 import { useRef } from "react";
 import { useI18n } from "../../../lib/i18n";
-import type { KeypadStageProps } from "./types";
-import { keyLabel, neighborKey } from "./types";
+import type { KeyDisplay } from "../../../lib/keypad";
+import { EncoderIsland } from "./EncoderIsland";
+import type { KeyLayoutEntry, KeypadStageProps } from "./types";
+import { edgeKey, encoderKeys, keyLabel, keyRect, neighborKey, physicalKeys } from "./types";
 
-const MARGIN = 40;
-const CELL_X = 150;
-const CELL_Y = 130;
-const KEY_W = 124;
-const KEY_H = 104;
+const MARGIN = 34;
+/** 一个 1u 单元的边长（SVG 单位）。 */
+const CELL = 148;
+/** 键帽之间露出的缝隙。 */
+const GAP = 18;
+const BASE_MARGIN = 14;
 
-export function KeypadStage2D({ layout, visuals, selected, onSelect, describeKey }: KeypadStageProps) {
-  const { locale } = useI18n();
+function truncate(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+}
+
+function badgeOf(display: KeyDisplay | undefined): "refMissing" | "conflict" | "mismatch" | "dirty" | null {
+  const badges = display?.badges ?? [];
+  if (badges.includes("refMissing")) return "refMissing";
+  if (badges.includes("conflict")) return "conflict";
+  if (badges.includes("mismatch")) return "mismatch";
+  if (badges.includes("dirty")) return "dirty";
+  return null;
+}
+
+export function KeypadStage2D({
+  layout,
+  displays,
+  selected,
+  onSelect,
+  describeKey,
+  liveSlots = [],
+  dimmedKeyIds = [],
+}: KeypadStageProps) {
+  const { locale, t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const keys = physicalKeys(layout);
+  const encoders = encoderKeys(layout);
 
   const focusKey = (keyId: number) => {
-    const element = containerRef.current?.querySelector<SVGGElement>(`[data-key-id="${keyId}"]`);
+    const element = containerRef.current?.querySelector<HTMLElement>(`[data-key-id="${keyId}"]`);
     element?.focus();
   };
 
@@ -32,14 +59,10 @@ export function KeypadStage2D({ layout, visuals, selected, onSelect, describeKey
     }
     if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      const entry = layout.keys.find((key) => key.key_id === keyId);
-      const row = entry?.row ?? 0;
-      const target = event.key === "Home"
-        ? layout.keys.find((key) => key.row === row && key.col === 0)
-        : layout.keys.find((key) => key.row === row && key.col === layout.grid.cols - 1);
-      if (target) {
-        onSelect(target.key_id);
-        focusKey(target.key_id);
+      const target = edgeKey(layout, keyId, event.key === "Home" ? "start" : "end");
+      if (target !== null) {
+        onSelect(target);
+        focusKey(target);
       }
       return;
     }
@@ -53,79 +76,108 @@ export function KeypadStage2D({ layout, visuals, selected, onSelect, describeKey
     }
   };
 
+  const rectOf = (entry: KeyLayoutEntry) => keyRect(entry, CELL, GAP, MARGIN);
+  const boardWidth = layout.grid.cols * CELL;
+  const boardHeight = layout.grid.rows * CELL;
+
   return (
     <div className="keypad-stage keypad-stage--2d" ref={containerRef}>
-      <svg
-        className="keypad-svg"
-        viewBox={`0 0 ${MARGIN * 2 + (layout.grid.cols - 1) * CELL_X + KEY_W} ${MARGIN * 2 + (layout.grid.rows - 1) * CELL_Y + KEY_H}`}
-        role="group"
-        aria-label="keypad"
-      >
-        <rect
-          x={MARGIN - 18}
-          y={MARGIN - 18}
-          width={(layout.grid.cols - 1) * CELL_X + KEY_W + 36}
-          height={(layout.grid.rows - 1) * CELL_Y + KEY_H + 36}
-          rx={14}
-          className="keypad-base"
+      <div className="keypad-stage__board">
+        <svg
+          className="keypad-svg"
+          viewBox={`0 0 ${MARGIN * 2 + boardWidth} ${MARGIN * 2 + boardHeight}`}
+          role="group"
+          aria-label="keypad"
+        >
+          <rect
+            x={MARGIN - BASE_MARGIN}
+            y={MARGIN - BASE_MARGIN}
+            width={boardWidth + BASE_MARGIN * 2}
+            height={boardHeight + BASE_MARGIN * 2}
+            rx={14}
+            className="keypad-base"
+          />
+          {keys.map((entry) => {
+            const display = displays[entry.key_id];
+            const { x, y, w, h } = rectOf(entry);
+            const isSelected = selected === entry.key_id;
+            const live = liveSlots.includes(display?.slot ?? entry.slot ?? entry.key_id);
+            const badge = badgeOf(display);
+            const dimmed = dimmedKeyIds.length > 0 && !dimmedKeyIds.includes(entry.key_id);
+            const showDot = display
+              && (display.category === "action" || display.category === "local");
+            const semantic = truncate(display?.label ?? t("keys.display.category.none"), entry.w === 2 ? 10 : 7);
+            const sub = display?.sublabel ? truncate(display.sublabel, entry.w === 2 ? 16 : 10) : "";
+            const semanticY = sub ? y + h / 2 + 2 : y + h / 2 + 10;
+            return (
+              <g
+                key={entry.key_id}
+                className={`keycap-group${isSelected ? " is-selected" : ""}${live ? " is-live" : ""}${dimmed ? " is-dimmed" : ""}`}
+                tabIndex={0}
+                role="button"
+                aria-pressed={isSelected}
+                aria-label={describeKey(entry.key_id)}
+                data-key-id={entry.key_id}
+                data-testid={`key-K${entry.key_id}`}
+                onClick={() => onSelect(entry.key_id)}
+                onKeyDown={(event) => handleKeyDown(event, entry.key_id)}
+              >
+                <rect x={x} y={y} width={w} height={h} rx={8} className="keycap" />
+                <rect x={x} y={y} width={w} height={h} rx={8} className="keycap-edge" aria-hidden="true" />
+                {isSelected ? (
+                  <rect x={x + 2} y={y + 2} width={w - 4} height={h - 4} rx={6} className="keycap-selected" aria-hidden="true" />
+                ) : null}
+                <text x={x + 14} y={y + 20} textAnchor="start" className="keycap-silkscreen">
+                  {truncate(keyLabel(layout, entry.key_id, locale), 10)}
+                </text>
+                <text x={x + w / 2} y={semanticY} textAnchor="middle" className="keycap-label keycap-label--semantic">
+                  {semantic}
+                </text>
+                {sub ? (
+                  <text x={x + w / 2} y={y + h - 18} textAnchor="middle" className="keycap-sublabel">
+                    {sub}
+                  </text>
+                ) : null}
+                {showDot ? (
+                  <circle
+                    cx={x + w - 15}
+                    cy={y + h - 15}
+                    r={4}
+                    className={`keycap-dot keycap-dot--${display.category}`}
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {badge === "refMissing" || badge === "conflict" ? (
+                  <path
+                    d={`M ${x + w - 20} ${y + 12} l 9 16 h -18 z`}
+                    className="keycap-conflict"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {badge === "mismatch" ? (
+                  <path
+                    d={`M ${x + w - 20} ${y + 12} l 9 16 h -18 z`}
+                    className="keycap-mismatch"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {badge === "dirty" ? (
+                  <circle cx={x + w - 14} cy={y + 14} r={3.5} className="keycap-dirty" aria-hidden="true" />
+                ) : null}
+              </g>
+            );
+          })}
+        </svg>
+        <EncoderIsland
+          entries={encoders}
+          displays={displays}
+          selected={selected}
+          liveSlots={liveSlots}
+          dimmedKeyIds={dimmedKeyIds}
+          onSelect={onSelect}
+          describeKey={describeKey}
         />
-        {layout.keys.map((entry) => {
-          const visual = visuals[entry.key_id];
-          const x = MARGIN + entry.col * CELL_X;
-          const y = MARGIN + entry.row * CELL_Y;
-          const isSelected = selected === entry.key_id;
-          return (
-            <g
-              key={entry.key_id}
-              className={`keycap-group${isSelected ? " is-selected" : ""}`}
-              tabIndex={0}
-              role="button"
-              aria-pressed={isSelected}
-              aria-label={describeKey(entry.key_id)}
-              data-key-id={entry.key_id}
-              data-testid={`key-K${entry.key_id}`}
-              onClick={() => onSelect(entry.key_id)}
-              onKeyDown={(event) => handleKeyDown(event, entry.key_id)}
-            >
-              <rect x={x} y={y} width={KEY_W} height={KEY_H} rx={8} className="keycap" />
-              <rect
-                x={x}
-                y={y}
-                width={KEY_W}
-                height={KEY_H}
-                rx={8}
-                className="keycap-edge"
-                aria-hidden="true"
-              />
-              {isSelected ? (
-                <rect x={x + 2} y={y + 2} width={KEY_W - 4} height={KEY_H - 4} rx={6} className="keycap-selected" aria-hidden="true" />
-              ) : null}
-              <text x={x + KEY_W / 2} y={y + KEY_H / 2 + 6} textAnchor="middle" className="keycap-label">
-                {keyLabel(layout, entry.key_id, locale)}
-              </text>
-              {visual?.configured && visual.route !== "devicePassthrough" ? (
-                <circle
-                  cx={x + KEY_W - 13}
-                  cy={y + KEY_H - 13}
-                  r={4}
-                  className={`keycap-dot keycap-dot--${visual.route === "deviceMacro" ? "macro" : "host"}`}
-                  aria-hidden="true"
-                />
-              ) : null}
-              {visual?.conflict ? (
-                <path
-                  d={`M ${x + KEY_W - 20} ${y + 12} l 9 16 h -18 z`}
-                  className="keycap-conflict"
-                  aria-hidden="true"
-                />
-              ) : null}
-              {visual?.dirty ? (
-                <circle cx={x + 13} cy={y + 13} r={3.5} className="keycap-dirty" aria-hidden="true" />
-              ) : null}
-            </g>
-          );
-        })}
-      </svg>
+      </div>
     </div>
   );
 }

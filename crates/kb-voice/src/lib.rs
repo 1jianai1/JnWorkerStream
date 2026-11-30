@@ -57,6 +57,18 @@ impl AsrLaunch {
     }
 }
 
+/// 只做识别时的失败原因。
+///
+/// 刻意做小（ASR 错误装箱），避免 `Result<_, VoiceResult>` 触发
+/// `clippy::result_large_err`，也避免为了错误把整个结果结构搬来搬去。
+#[derive(Debug)]
+pub enum TranscribeFailure {
+    /// 解码后没有采样（空段）。
+    EmptyAudio,
+    /// ASR sidecar 失败。
+    Asr(Box<SidecarError>),
+}
+
 /// 一次识别结果（`asr.transcribe` 响应）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transcription {
@@ -296,16 +308,34 @@ impl<I: TextInjector> VoicePipeline<I> {
         self.injector.begin_segment();
     }
 
+    /// 只做「解码 + 识别」，注入交给调用方（Injection Actor）。
+    ///
+    /// 与 [`Self::handle_segment`] 共用同一套跳过/失败语义：
+    /// 空音频返回 `Err(skipped)`，sidecar 失败返回 `Err(failed)`。
+    pub fn transcribe(
+        &mut self,
+        segment: &AudioSegment,
+    ) -> Result<Transcription, TranscribeFailure> {
+        let (pcm, _missing) = kb_audio::decode_segment(segment);
+        if pcm.is_empty() {
+            return Err(TranscribeFailure::EmptyAudio);
+        }
+        self.asr
+            .transcribe(&pcm)
+            .map_err(|error| TranscribeFailure::Asr(Box::new(error)))
+    }
+
     /// 处理一个已封口的录音段：解码 → 识别 → 注入。
     pub fn handle_segment(&mut self, segment: &AudioSegment) -> VoiceResult {
         let seg_id = segment.seg_id;
-        let (pcm, _missing) = kb_audio::decode_segment(segment);
-        if pcm.is_empty() {
-            return VoiceResult::skipped(seg_id, "empty_audio");
-        }
-        let transcription = match self.asr.transcribe(&pcm) {
+        let transcription = match self.transcribe(segment) {
             Ok(value) => value,
-            Err(error) => return VoiceResult::failed(seg_id, error),
+            Err(TranscribeFailure::EmptyAudio) => {
+                return VoiceResult::skipped(seg_id, "empty_audio");
+            }
+            Err(TranscribeFailure::Asr(error)) => {
+                return VoiceResult::failed(seg_id, error);
+            }
         };
         if transcription.text.trim().is_empty() {
             return VoiceResult {

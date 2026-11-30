@@ -97,6 +97,9 @@ pub(crate) fn map_remote(code: &str, message: &str) -> TransportError {
         "E_BLE_CONNECT_TIMEOUT" => TransportError::ConnectTimeout {
             detail: message.to_string(),
         },
+        "E_BLE_SERVICE_MISSING" => TransportError::GattUnavailable {
+            detail: message.to_string(),
+        },
         "E_NOT_CONNECTED" => TransportError::NotConnected,
         "E_PAYLOAD_TOO_LARGE" => TransportError::PayloadTooLarge { len: 0, max: 0 },
         "E_WRITE_FAILED" => TransportError::WriteFailed {

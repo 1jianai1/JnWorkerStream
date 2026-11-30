@@ -91,8 +91,16 @@ export function AudioPage() {
                     </Button>
                   </>
                 ) : (
-                  <Button variant="primary" icon="power" onClick={() => void backend.setVoiceEnabled(true)}>
-                    {t("audio.voice.enable")}
+                  // 启动 ASR 要加载模型（3–60 s）：期间按钮保持禁用并转圈，
+                  // 否则用户会以为没点上而反复点，起多个 sidecar 进程。
+                  <Button
+                    variant="primary"
+                    icon="power"
+                    loading={voice.pending}
+                    disabled={voice.pending}
+                    onClick={() => void backend.setVoiceEnabled(true)}
+                  >
+                    {voice.pending ? t("audio.voice.enabling") : t("audio.voice.enable")}
                   </Button>
                 )}
               </div>
@@ -112,7 +120,11 @@ export function AudioPage() {
               </div>
 
               {voice.phase === "idle" ? (
-                <EmptyState icon="wave" title={t("audio.voice.idleTitle")} text={t("audio.voice.idleText")} />
+                <EmptyState
+                  icon="wave"
+                  title={voice.pending ? t("audio.voice.enablingTitle") : t("audio.voice.idleTitle")}
+                  text={voice.pending ? t("audio.voice.enablingText") : t("audio.voice.idleText")}
+                />
               ) : null}
 
               {voice.phase === "recording" || voice.phase === "finalizing" ? (

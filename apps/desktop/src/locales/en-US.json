@@ -118,7 +118,6 @@
       "sim": "Simulator",
       "usb": "USB CDC",
       "usbDevice": "USB device",
-      "usb": "USB CDC",
       "network": "TCP/UDP",
       "g24": "2.4G",
       "port": "Port",
@@ -267,6 +266,9 @@
       "eyebrow": "VOICE / ASR",
       "enable": "Enable voice",
       "disable": "Disable voice",
+      "enabling": "Starting…",
+      "enablingTitle": "Starting the voice pipeline",
+      "enablingText": "The first enable starts the ASR sidecar and loads the model (about 3–10 s, longer on slow disks). The button stays disabled until it finishes — no need to click again.",
       "simulatePtt": "Simulate key press",
       "cancel": "Cancel recognition",
       "retry": "Retry recognition",
@@ -332,12 +334,17 @@
   },
   "keys": {
     "title": "Key Mapping",
-    "subtitle": "Select a key, configure its behaviour, then press Apply once. Device macros run on the device; the host only handles non-keyboard actions.",
+    "subtitle": "Keycaps show what the device is configured to do. Apply writes the local profile and the device.",
     "legend": {
       "deviceMacro": "Device macro",
       "host": "Host",
       "unconfigured": "Unconfigured",
-      "conflict": "Conflict"
+      "conflict": "Conflict",
+      "passthrough": "Passthrough",
+      "macro": "Macro",
+      "action": "Host",
+      "local": "Local",
+      "none": "Unset"
     },
     "stage": {
       "title": "Keypad stage",
@@ -349,7 +356,26 @@
       "loading": "Loading 3D stage…",
       "hint": "Click a key cap to select; arrow keys move, Esc clears.",
       "resetView": "Reset view",
-      "silkscreenPending": "Silkscreen pending; showing K0–K15"
+      "pull": "Pull from device",
+      "silkscreenPending": "17 keys + EC11 · mapped by KEYMAP name",
+      "display": "Display",
+      "compact": "Compact",
+      "detailed": "Detailed",
+      "view": "View",
+      "viewDraft": "Draft",
+      "viewDevice": "Device",
+      "filter": "Filter",
+      "encoder": "Encoder",
+      "uncalibratedTitle": "Key mapping is not calibrated",
+      "uncalibratedText": "The host resolves slots by firmware KEYMAP names (physical KEY0 → slot 6, KEY11 → slot 12, …). Verify each key on hardware once.",
+      "profileError": "Failed to load the local profile",
+      "liveHint": "Live feedback only for host keys",
+      "confirmLayout": "Confirm current mapping",
+      "keymapMismatchTitle": "Key mapping differs from the device",
+      "keymapMismatchText": "{count} mismatch(es): {key} (slot {slot}) expects {expected}, device reports {actual}. Check keymap.h.",
+      "keymapOk": "Mapping verified",
+      "keymapMismatchShort": "Mapping mismatch · {count}",
+      "keymapUnknown": "Mapping awaiting device"
     },
     "panel": {
       "emptyTitle": "Select a key on the left",
@@ -367,7 +393,10 @@
         "deviceMacroDesc": "The macro lives on the device and runs there on key press.",
         "host": "Host takeover",
         "hostDesc": "The device only reports the key; the host runs the action.",
-        "managedHint": "A managed key never sends HID at the same time, preventing duplicate characters."
+        "managedHint": "Host-routed keys never send HID; device routes always trigger on press.",
+        "none": "None",
+        "noneDesc": "Clear this slot so it outputs nothing.",
+        "noneHint": "This writes CLEAR (mode=0); pressing the key does nothing."
       },
       "content": {
         "title": "Content"
@@ -391,18 +420,23 @@
         "pressKey": "Press a key",
         "captureHint": "Click, then press keys on the keyboard; combinations are supported",
         "recordSequence": "Record macro",
-        "hold": "Hold",
         "delay": "Delay",
         "addStep": "Add step",
         "addDelay": "Add delay",
         "removeStep": "Remove step",
         "total": "Total",
-        "bytes": "Encoded {bytes} / 200 B",
-        "overLimit": "The macro exceeds 200 B and cannot be pushed.",
         "preview": "Timeline preview",
         "delayStep": "Delay {ms} ms",
         "keysStep": "{keys} · hold {hold} ms",
-        "empty": "No steps yet. Add a key or a delay."
+        "empty": "No steps yet. Add a key or a delay.",
+        "fixedHold": "Fixed 20 ms",
+        "fixedHoldHint": "The firmware holds each step for 20 ms; this is not configurable.",
+        "steps": "{count}/{max} steps",
+        "stepLimit": "A macro can have at most 8 steps.",
+        "report": "Report type",
+        "reportKeyboard": "Keyboard",
+        "reportConsumer": "Consumer",
+        "consumerUsage": "Consumer usage"
       },
       "action": {
         "title": "Host action",
@@ -421,25 +455,28 @@
         "browse": "Browse…",
         "pathMissing": "The path does not exist or is not accessible.",
         "targetRequired": "Enter a target path.",
-        "confirmImport": "Import as action"
+        "confirmImport": "Import as action",
+        "name": "Keycap name",
+        "namePlaceholder": "Optional, e.g. VS Code"
       },
       "trigger": {
         "title": "Trigger",
-        "tap": "Tap",
-        "double": "Double-tap",
-        "long": "Long press",
-        "repeat": "Hold to repeat",
-        "hint": "Triggers only affect when a host action runs; device macros carry their own timing.",
-        "deviceOnly": "Device routes always use a single tap; triggers apply only to host takeover."
+        "hint": "Only host actions can also listen for release; device macros always trigger on press.",
+        "deviceOnly": "Device routes always trigger on press; only host routing can add release.",
+        "press": "Press",
+        "pressRelease": "Press + release"
       },
       "hints": {
         "title": "Hints",
         "conflictHostMacro": "This key still has device macro steps while routed to the host. Clear the macro or switch back.",
         "offline": "Device offline: this save stays local and is offered for push when the link returns.",
-        "overLimit": "The encoded macro exceeds 200 B and cannot be pushed.",
         "unsaved": "{key} has {count} unsaved changes.",
         "unsavedAll": "Switching keys keeps drafts; configure several keys, then apply once.",
-        "readOnly": "Read-only in demo mode."
+        "readOnly": "Read-only in demo mode.",
+        "stepLimit": "A macro can have at most 8 steps.",
+        "stepRequired": "Add at least one key step.",
+        "usageRequired": "This step has no captured key yet.",
+        "overLimit": "Total macro delay exceeds 10 seconds."
       },
       "footer": {
         "test": "Test",
@@ -452,7 +489,38 @@
         "clean": "Matches the saved configuration",
         "appliedAt": "Applied to device · {time}",
         "savedAt": "Saved locally · {time}",
-        "pending": "{count} configuration(s) pending push"
+        "pending": "{count} configuration(s) pending push",
+        "mtuLow": "MTU too small; local save only"
+      },
+      "slotTag": "slot {slot}",
+      "local": {
+        "title": "Local function (read-only)",
+        "text": "This slot is handled by the firmware (currently PTT); the host cannot overwrite it.",
+        "badge": "Local function",
+        "readOnly": "Local function · read-only"
+      },
+      "device": {
+        "title": "On the device",
+        "mode": {
+          "none": "None",
+          "hid": "HID",
+          "host": "Host",
+          "local": "Local",
+          "unknown": "Unknown"
+        },
+        "trigger": "Trigger",
+        "steps": "Steps",
+        "actionId": "action_id",
+        "unknown": "Not read",
+        "notPulled": "This slot has not been read from the device yet.",
+        "needsHostHint": "With the host app closed this key does nothing; the firmware does not fall back to HID.",
+        "keymap": "KEYMAP"
+      },
+      "diff": {
+        "title": "Local vs device",
+        "text": "Local: {local} · Device: {device}",
+        "dirty": "Local has unsaved changes",
+        "mismatch": "Device differs from local"
       }
     },
     "capture": {
@@ -476,11 +544,52 @@
     "toast": {
       "appliedTitle": "Configured and applied",
       "appliedText": "{key} was written to {target}; read-back matched.",
+      "queuedTitle": "Queued for the device",
+      "queuedText": "The SET → COMMIT → read-back result for {key} will appear in the log.",
       "savedLocalTitle": "Saved locally",
       "savedLocalText": "The device is offline; confirm the push when the link returns.",
       "testTitle": "Test complete",
       "testText": "Ran the test action for {key} (mock, no device attached).",
-      "discarded": "Unsaved changes discarded."
+      "discarded": "Unsaved changes discarded.",
+      "failedTitle": "Save failed",
+      "failedText": "{key} could not be written to the local profile: {detail}"
+    },
+    "display": {
+      "category": {
+        "none": "Unset",
+        "passthrough": "Passthrough",
+        "macro": "Macro",
+        "action": "Host action",
+        "local": "Local",
+        "unknown": "Unknown mode"
+      },
+      "sub": {
+        "passthrough": "Passthrough",
+        "macro": "Macro · {count} steps",
+        "action": "Host",
+        "local": "Read-only"
+      },
+      "macroSteps": "Macro · {count} steps",
+      "refMissing": "Missing action",
+      "refMissingSub": "ID {id}",
+      "refMissingHint": "The device binds action_id={id}, but this PC has no action for it.",
+      "dirtyHint": "Unsaved changes",
+      "triggerCount": "{count} steps",
+      "badge": {
+        "dirty": "Unsaved",
+        "mismatch": "Differs from device",
+        "refMissing": "Missing action"
+      }
+    },
+    "filter": {
+      "all": "All",
+      "none": "Unset",
+      "passthrough": "Passthrough",
+      "macro": "Macro",
+      "action": "Host",
+      "local": "Local",
+      "mismatch": "Differs",
+      "refMissing": "Missing action"
     }
   },
   "settings": {

@@ -137,6 +137,8 @@ pub struct UiSettings {
 #[serde(default)]
 pub struct KeypadSettings {
     pub renderer: String,
+    /// `compact` | `detailed`（语义键帽显示模式）。
+    pub display: String,
 }
 
 impl Default for Settings {
@@ -271,6 +273,7 @@ impl Default for KeypadSettings {
     fn default() -> Self {
         Self {
             renderer: "auto".into(),
+            display: "compact".into(),
         }
     }
 }

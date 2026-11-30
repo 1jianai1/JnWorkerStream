@@ -30,18 +30,20 @@ export const VOICE_TONE: Record<VoicePhase, Tone> = {
 };
 
 export const ROUTE_TONE: Record<KeyRoute, Tone> = {
+  none: "neutral",
   devicePassthrough: "neutral",
   deviceMacro: "voice",
   host: "info",
 };
 
-export const TRIGGERS: KeyTrigger[] = ["tap", "double", "long", "repeat"];
-export const ROUTES: KeyRoute[] = ["devicePassthrough", "deviceMacro", "host"];
+export const TRIGGERS: KeyTrigger[] = ["press", "pressRelease"];
+export const ROUTES: KeyRoute[] = ["none", "devicePassthrough", "deviceMacro", "host"];
 
 export function isDeviceRoute(route: KeyRoute): boolean {
-  return route !== "host";
+  return route !== "host" && route !== "none";
 }
 
+/** 固件只在 HOST 模式发按下/松开事件；设备路由固定"按下"。 */
 export function triggerAvailable(route: KeyRoute): boolean {
   return route === "host";
 }

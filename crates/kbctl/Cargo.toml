@@ -1,0 +1,15 @@
+[package]
+name = "kbctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI for the keyboard device-config protocol (info/get/set/commit/listen)"
+
+[[bin]]
+name = "kbctl"
+path = "src/main.rs"
+
+[dependencies]
+kb-devcfg = { path = "../kb-devcfg" }
+kb-protocol = { path = "../kb-protocol" }
+kb-transport = { path = "../kb-transport" }

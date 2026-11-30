@@ -757,11 +757,20 @@
 }
 
 .legend-swatch--macro {
-  background: var(--jn-color-voice);
+  background: var(--jn-color-body);
 }
 
 .legend-swatch--host {
   background: var(--jn-color-info);
+}
+
+.legend-swatch--local {
+  background: var(--jn-color-voice);
+}
+
+.legend-swatch--passthrough {
+  background: var(--jn-color-surface-card);
+  border: 1px solid var(--jn-color-body);
 }
 
 .legend-swatch--none {

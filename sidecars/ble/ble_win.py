@@ -17,6 +17,7 @@ try:
     from .ble_scan import (
         DATA_RX_UUID,
         DATA_TX_UUID,
+        SERVICE_UUID,
         BleError,
         find_paired,
         norm_uuid,
@@ -26,6 +27,7 @@ except ImportError:  # 直接以脚本运行
     from ble_scan import (  # type: ignore[no-redef]
         DATA_RX_UUID,
         DATA_TX_UUID,
+        SERVICE_UUID,
         BleError,
         find_paired,
         norm_uuid,
@@ -201,18 +203,36 @@ class BleLink:
                 rx_char = _find_characteristic(services, DATA_RX_UUID)
             if tx_char is None or rx_char is None:
                 available = []
+                service_uuids = []
                 try:
                     for service in services:
+                        service_uuids.append(norm_uuid(getattr(service, "uuid", "")))
                         available.extend(
                             norm_uuid(char.uuid)
                             for char in getattr(service, "characteristics", [])
                         )
                 except Exception:
                     pass
-                raise BleError(
-                    "E_SIDECAR_PROTOCOL",
-                    f"GATT 中找不到 DATA_TX/DATA_RX；当前特征: {available or '(无)'}",
+                # 私有服务不在数据库里时，最常见的原因是「另一个上位机/GATT 客户端
+                # 已经占着这台设备」：设备同一时刻只有一条连接，第二个客户端往往
+                # 只看到通用 GATT（0x1800/0x1801/0x180A），看起来像固件丢了服务。
+                private_missing = norm_uuid(SERVICE_UUID) not in service_uuids
+                hint = (
+                    f"私有服务 {SERVICE_UUID} 未出现在 GATT 数据库。"
+                    f"当前服务: {service_uuids or '(无)'}；特征: {available or '(无)'}。"
+                    "常见原因：① 另一个上位机/调试工具已占用该设备"
+                    "（本程序的另一个实例、残留 sidecar、nRF Connect 等）——"
+                    "同一设备同一时刻只应有一个 GATT 客户端；"
+                    "② 固件不是 BLE_BUILD_BOTH / BLE_BUILD_GATT_ONLY 编译。"
+                    "请关闭其它上位机实例（必要时在任务管理器结束 "
+                    "jnworkerstream.exe / python 的 sidecar）后重试；仍失败请复位设备。"
                 )
+                if not private_missing:
+                    hint = (
+                        "GATT 中找不到 DATA_TX/DATA_RX，但私有服务已存在；"
+                        f"当前特征: {available or '(无)'}。请确认固件协议版本与 UUID 一致。"
+                    )
+                raise BleError("E_BLE_SERVICE_MISSING", hint)
             self._client = client
             self._address = getattr(device, "address", None)
             self._name = getattr(device, "name", "") or ""

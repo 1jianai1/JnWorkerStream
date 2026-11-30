@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ui: {
     theme: "light",
     locale: DEFAULT_LOCALE,
-    keypad: { renderer: "auto" },
+    keypad: { renderer: "auto", display: "compact" },
   },
 };
 
