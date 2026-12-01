@@ -450,9 +450,13 @@
         "args": "Arguments",
         "shell": "Shell",
         "timeout": "Timeout",
+        "timeoutHint": "0 = no limit (use it for first runs that bootstrap uv/npm)",
         "dropzone": "Drop .exe / .lnk / .bat / .ps1 / file / folder",
         "dropzoneHint": "Dropping only parses; binding requires confirmation. P1 never uploads or executes.",
         "browse": "Browse…",
+        "browseFolder": "Choose folder…",
+        "browseHint": "Choose a program or file",
+        "browseFolderHint": "Choose a folder to open",
         "pathMissing": "The path does not exist or is not accessible.",
         "targetRequired": "Enter a target path.",
         "confirmImport": "Import as action",
@@ -728,6 +732,40 @@
     }
   },
   "actions": {
+    "title": "Actions & Scripts",
+    "subtitle": "Each key's script gets its own console tab; type a line to answer the script.",
+    "runningCount": "{count} script(s) running",
+    "tab": {
+      "slot": "Slot "
+    },
+    "tabs": {
+      "label": "Script consoles",
+      "close": "Close console"
+    },
+    "toolbar": {
+      "run": "Run",
+      "kill": "Stop",
+      "killAll": "Stop all",
+      "clear": "Clear",
+      "follow": "Auto-scroll",
+      "focus": "Focus"
+    },
+    "empty": {
+      "title": "No script console yet",
+      "text": "Press a key bound to a script, or run one of the scripts below.",
+      "noScripts": "No key is bound to a script yet. Set a key's action to script in Key Mapping.",
+      "script": "Script"
+    },
+    "terminal": {
+      "empty": "Waiting for script output…",
+      "earlier": "Load earlier"
+    },
+    "input": {
+      "placeholder": "Type a line for the running script (Enter to send)",
+      "disabled": "Script is not running; input is disabled",
+      "send": "Send",
+      "meta": "{runs} run(s) · {dropped} line(s) dropped"
+    },
     "placeholderTitle": "Actions & Scripts",
     "placeholderText": "Action editing, drag-and-drop import, and script execution ship in P2f together with the device configuration protocol.",
     "back": "Back to connection"

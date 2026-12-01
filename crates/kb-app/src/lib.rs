@@ -12,9 +12,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use kb_action::{ActionSpec, Dispatcher, SystemRunner};
+use kb_action::console::{FLUSH_INTERVAL, TabInfo, Take};
+use kb_action::{ActionSpec, Dispatcher, RunStatus, SystemRunner};
 use kb_audio::VoiceSession;
 use kb_inject::{
     InjectionActor, InjectionEvent, InjectionHandle, InjectionStatus,
@@ -147,6 +148,8 @@ pub enum CoreEvent {
     KeysState(KeysSnapshot),
     /// 行为键触发的上位机动作（本期只记录，不执行）。
     KeyAction(KeyActionPayload),
+    /// 脚本控制台（P2g，ADR-024）。
+    Console(ConsoleEventPayload),
     Error { revision: u64, message: String },
 }
 
@@ -176,6 +179,85 @@ pub struct KeyActionPayload {
     pub note: String,
 }
 
+/// `console-event` 载荷：`kind` 区分 opened / output / closed / reset（ADR-024）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ConsoleEventPayload {
+    Opened {
+        revision: u64,
+        slot: u8,
+        run_id: u64,
+        run_no: u32,
+        action_id: u8,
+        title: String,
+        shell: String,
+        target: String,
+        pid: u32,
+        at_ms: u64,
+    },
+    Output {
+        revision: u64,
+        chunks: Vec<ConsoleChunk>,
+    },
+    Closed {
+        revision: u64,
+        slot: u8,
+        run_id: u64,
+        status: String,
+        exit_code: Option<i32>,
+        elapsed_ms: u64,
+        dropped_lines: u64,
+    },
+    Reset {
+        revision: u64,
+        slot: u8,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsoleChunk {
+    pub slot: u8,
+    pub run_id: u64,
+    pub stream: String,
+    pub lines: Vec<ConsoleLineDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsoleLineDto {
+    pub seq: u64,
+    pub stream: String,
+    pub text: String,
+}
+
+/// `console_list` / `console_read` 的 tab 形态（含该槽当前是否仍是脚本动作）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsoleTabDto {
+    pub slot: u8,
+    pub action_id: u8,
+    pub title: String,
+    pub shell: String,
+    pub target: String,
+    /// idle / running / ok / failed / timeout / killed
+    pub status: String,
+    pub runs: u32,
+    pub dropped_lines: u64,
+    pub run_id: Option<u64>,
+    pub pid: Option<u32>,
+    pub started_at_ms: Option<u64>,
+    pub elapsed_ms: u64,
+    pub exit_code: Option<i32>,
+    pub last_seq: u64,
+    pub eligible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsoleReadDto {
+    pub tab: ConsoleTabDto,
+    pub lines: Vec<ConsoleLineDto>,
+    pub last_seq: u64,
+}
+
 impl CoreEvent {
     /// Tauri 事件名。
     ///
@@ -190,6 +272,7 @@ impl CoreEvent {
             Self::KeyEvent(_) => "key-event",
             Self::KeysState(_) => "keys-state",
             Self::KeyAction(_) => "key-action",
+            Self::Console(_) => "console-event",
             Self::Error { .. } => "app-error",
         }
     }
@@ -203,6 +286,7 @@ impl CoreEvent {
             Self::KeyEvent(value) => serde_json::to_value(value).ok(),
             Self::KeysState(value) => serde_json::to_value(value).ok(),
             Self::KeyAction(value) => serde_json::to_value(value).ok(),
+            Self::Console(value) => serde_json::to_value(value).ok(),
             Self::Error { revision, message } => {
                 Some(serde_json::json!({ "revision": revision, "message": message }))
             }
@@ -319,6 +403,8 @@ pub struct Core<I: TextInjector = kb_inject::Injector> {
     actions: Dispatcher,
     /// 不在 `poll()` 里产生、但下一次 `poll()` 要带出的事件（例如 `connect_ble` 成功后）。
     pending_dev_events: Vec<DevEvent>,
+    /// 上一次控制台输出合批的时间（ADR-024：80 ms 窗口）。
+    last_console_flush: Instant,
     /// 取消令牌：命令层可以在**不拿 Core 锁**的情况下置位，从而打断「连接中」的等待。
     cancel: Arc<AtomicBool>,
     connect_timeout: Duration,
@@ -350,6 +436,7 @@ impl<I: TextInjector> Core<I> {
             profile: None,
             actions: Dispatcher::start(Box::new(SystemRunner)),
             pending_dev_events: Vec::new(),
+            last_console_flush: Instant::now(),
             cancel: Arc::new(AtomicBool::new(false)),
             connect_timeout: Self::DEFAULT_CONNECT_TIMEOUT,
         }
@@ -572,6 +659,9 @@ impl<I: TextInjector> Core<I> {
             }));
         }
 
+        // 脚本控制台：元事件随时带出；输出仅在页面 attach 后按 80 ms 合批。
+        self.pump_console(&mut events);
+
         if !self.pending_frames.is_empty() {
             events.push(CoreEvent::FrameBatch(FrameBatch {
                 revision: self.revision,
@@ -582,6 +672,272 @@ impl<I: TextInjector> Core<I> {
         // 本次 poll 里刚完成的识别可能已经把 `Final` 交给 Actor，再收一次。
         events.extend(self.drain_injection_events());
         events
+    }
+
+    // ---- 脚本控制台（P2g，ADR-024） ------------------------------------
+
+    /// 该槽当前是否仍是"脚本动作"（键位页改动后 tab 仍保留，但不再产生新运行）。
+    fn script_slot(&self, slot: u8) -> bool {
+        self.profile
+            .as_ref()
+            .and_then(|ctx| ctx.profile.keys.get(&slot))
+            .map(|key| key.route == "host" && key.action.kind == "script")
+            .unwrap_or(false)
+    }
+
+    fn tab_dto(&self, tab: &TabInfo) -> ConsoleTabDto {
+        ConsoleTabDto {
+            slot: tab.slot,
+            action_id: tab.action_id,
+            title: tab.title.clone(),
+            shell: tab.shell.clone(),
+            target: tab.target.clone(),
+            status: tab.status.as_str().to_string(),
+            runs: tab.runs,
+            dropped_lines: tab.dropped_lines,
+            run_id: tab.run_id,
+            pid: tab.pid,
+            started_at_ms: tab.started_at_ms,
+            elapsed_ms: tab.elapsed_ms,
+            exit_code: tab.exit_code,
+            last_seq: tab.last_seq,
+            eligible: self.script_slot(tab.slot),
+        }
+    }
+
+    pub fn console_tabs(&self) -> Vec<ConsoleTabDto> {
+        self.actions
+            .console()
+            .list()
+            .iter()
+            .map(|tab| self.tab_dto(tab))
+            .collect()
+    }
+
+    pub fn console_read(&self, slot: u8, from_seq: u64) -> Result<ConsoleReadDto, String> {
+        let (tab, lines) = self
+            .actions
+            .console()
+            .read(slot, from_seq)
+            .ok_or_else(|| "E_NO_RUN: 无此会话".to_string())?;
+        Ok(ConsoleReadDto {
+            last_seq: tab.last_seq,
+            tab: self.tab_dto(&tab),
+            lines: lines
+                .into_iter()
+                .map(|line| ConsoleLineDto {
+                    seq: line.seq,
+                    stream: line.stream.as_str().to_string(),
+                    text: line.text.to_string(),
+                })
+                .collect(),
+        })
+    }
+
+    /// 手动试运行：只读本地 profile，不依赖设备在线。
+    pub fn console_run(&self, slot: u8) -> Result<u64, String> {
+        let action = self
+            .profile
+            .as_ref()
+            .and_then(|ctx| ctx.profile.keys.get(&slot))
+            .map(|key| key.action.clone())
+            .filter(|action| action.kind == "script" && !action.target.trim().is_empty())
+            .ok_or_else(|| "E_NOT_SCRIPT: 该槽不是脚本动作".to_string())?;
+        let spec = ActionSpec::new(
+            action.kind,
+            action.target,
+            action.args,
+            action.shell,
+            action.timeout_ms,
+        )
+        .with_name(action.name);
+        self.actions.run_script(slot, slot, &spec, true)
+    }
+
+    pub fn console_input(&self, slot: u8, text: &str) -> Result<(), String> {
+        self.actions.console().input(slot, text)
+    }
+
+    pub fn console_kill(&self, slot: u8) -> Result<(), String> {
+        self.actions.console().kill(slot)
+    }
+
+    pub fn console_clear(&self, slot: u8) {
+        self.actions.console().clear(slot);
+    }
+
+    pub fn console_close(&self, slot: u8) {
+        self.actions.console().close(slot);
+    }
+
+    pub fn console_attach(&mut self) {
+        self.actions.console().set_attach(true);
+        self.last_console_flush = Instant::now();
+    }
+
+    pub fn console_detach(&mut self) {
+        self.actions.console().set_attach(false);
+    }
+
+    /// 应用退出：终止全部脚本，避免孤儿进程。
+    pub fn shutdown_scripts(&self) {
+        self.actions.shutdown();
+    }
+
+    fn pump_console(&mut self, events: &mut Vec<CoreEvent>) {
+        let console = Arc::clone(self.actions.console());
+        if !console.attached() {
+            // 页面没打开：只送 opened/closed（导航徽标用），输出留给 console_read。
+            if !console.has_pending() {
+                return;
+            }
+            for take in console.take(false) {
+                self.emit_console(take, events);
+            }
+            return;
+        }
+        if self.last_console_flush.elapsed() < FLUSH_INTERVAL {
+            return;
+        }
+        self.last_console_flush = Instant::now();
+        let takes = console.take(true);
+        self.emit_console_takes(takes, events);
+    }
+
+    /// 把一次 flush 的多组行合并成一条 `output` 事件（stdout/stderr 交错时不刷事件风暴）。
+    fn emit_console_takes(&mut self, takes: Vec<Take>, events: &mut Vec<CoreEvent>) {
+        let mut chunks: Vec<ConsoleChunk> = Vec::new();
+        for take in takes {
+            match take {
+                Take::Lines {
+                    slot,
+                    run_id,
+                    stream,
+                    lines,
+                } => {
+                    chunks.push(ConsoleChunk {
+                        slot,
+                        run_id,
+                        stream: stream.as_str().to_string(),
+                        lines: lines
+                            .into_iter()
+                            .map(|(seq, text)| ConsoleLineDto {
+                                seq,
+                                stream: stream.as_str().to_string(),
+                                text: text.to_string(),
+                            })
+                            .collect(),
+                    });
+                }
+                other => {
+                    self.flush_console_output(&mut chunks, events);
+                    self.emit_console(other, events);
+                }
+            }
+        }
+        self.flush_console_output(&mut chunks, events);
+    }
+
+    fn flush_console_output(&mut self, chunks: &mut Vec<ConsoleChunk>, events: &mut Vec<CoreEvent>) {
+        if chunks.is_empty() {
+            return;
+        }
+        let revision = self.bump();
+        events.push(CoreEvent::Console(ConsoleEventPayload::Output {
+            revision,
+            chunks: std::mem::take(chunks),
+        }));
+    }
+
+    fn emit_console(&mut self, take: Take, events: &mut Vec<CoreEvent>) {
+        match take {
+            Take::Open {
+                slot,
+                run_id,
+                run_no,
+                action_id,
+                title,
+                shell,
+                target,
+                pid,
+                at_ms,
+            } => {
+                let revision = self.bump();
+                events.push(CoreEvent::Console(ConsoleEventPayload::Opened {
+                    revision,
+                    slot,
+                    run_id,
+                    run_no,
+                    action_id,
+                    title,
+                    shell,
+                    target,
+                    pid,
+                    at_ms,
+                }));
+            }
+            Take::Lines {
+                slot,
+                run_id,
+                stream,
+                lines,
+            } => {
+                let revision = self.bump();
+                events.push(CoreEvent::Console(ConsoleEventPayload::Output {
+                    revision,
+                    chunks: vec![ConsoleChunk {
+                        slot,
+                        run_id,
+                        stream: stream.as_str().to_string(),
+                        lines: lines
+                            .into_iter()
+                            .map(|(seq, text)| ConsoleLineDto {
+                                seq,
+                                stream: stream.as_str().to_string(),
+                                text: text.to_string(),
+                            })
+                            .collect(),
+                    }],
+                }));
+            }
+            Take::Close {
+                slot,
+                run_id,
+                action_id,
+                status,
+                exit_code,
+                elapsed_ms,
+                dropped_lines,
+            } => {
+                let revision = self.bump();
+                events.push(CoreEvent::Console(ConsoleEventPayload::Closed {
+                    revision,
+                    slot,
+                    run_id,
+                    status: status.as_str().to_string(),
+                    exit_code,
+                    elapsed_ms,
+                    dropped_lines,
+                }));
+                let revision = self.bump();
+                events.push(CoreEvent::KeyAction(KeyActionPayload {
+                    revision,
+                    slot,
+                    action_id,
+                    pressed: true,
+                    executed: status == RunStatus::Ok,
+                    note: console_close_note(status, exit_code, elapsed_ms),
+                }));
+            }
+            Take::Reset { slot } => {
+                let revision = self.bump();
+                events.push(CoreEvent::Console(ConsoleEventPayload::Reset {
+                    revision,
+                    slot,
+                    reason: "overflow".to_string(),
+                }));
+            }
+        }
     }
 
     /// 把设备配置层的内部事件转成 `CoreEvent`（统一在这里加 `revision`）。
@@ -654,10 +1010,19 @@ impl<I: TextInjector> Core<I> {
                                     action.args,
                                     action.shell,
                                     action.timeout_ms,
-                                );
-                                match self.actions.dispatch(slot, action_id, spec) {
+                                )
+                                .with_name(action.name);
+                                // 脚本走控制台会话（不占动作队列），结果由 `console-event` 带出。
+                                let outcome = if spec.kind == "script" {
+                                    self.actions
+                                        .run_script(slot, action_id, &spec, false)
+                                        .map(|_| ())
+                                } else {
+                                    self.actions.dispatch(slot, action_id, spec)
+                                };
+                                match outcome {
                                     Ok(()) => {
-                                        // 结果在下一个 poll 里以 `key-action` 返回，避免刷两条日志。
+                                        // 结果在下一个 poll 里带出，避免刷两条日志。
                                         continue;
                                     }
                                     Err(reason) => {
@@ -1063,6 +1428,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 脚本结束时的 `key-action` 摘要（控制台正文里还有完整输出）。
+fn console_close_note(status: RunStatus, exit_code: Option<i32>, elapsed_ms: u64) -> String {
+    let reason = match status {
+        RunStatus::Ok => "脚本完成".to_string(),
+        RunStatus::Failed => match exit_code {
+            Some(code) => format!("脚本退出码 {code}"),
+            None => "脚本失败".to_string(),
+        },
+        RunStatus::Timeout => "脚本超时，已终止".to_string(),
+        RunStatus::Killed => "脚本已终止".to_string(),
+        RunStatus::Idle | RunStatus::Running => "脚本运行中".to_string(),
+    };
+    format!("{reason}（{elapsed_ms} ms）")
+}
+
 #[cfg(test)]
 mod action_dispatch_tests {
     use super::*;
@@ -1107,6 +1487,79 @@ mod action_dispatch_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         core.set_action_runner(Box::new(FakeRunner(calls.clone())));
         (core, calls)
+    }
+
+    #[test]
+    fn console_run_streams_output_and_close_event() {
+        let (mut core, _) = core_with_profile("console-script");
+        core.profile_put_key(
+            6,
+            ProfileKey {
+                route: "host".to_string(),
+                action: ProfileAction {
+                    kind: "script".to_string(),
+                    target: "echo hello-console".to_string(),
+                    shell: "cmd".to_string(),
+                    timeout_ms: 5_000,
+                    ..ProfileAction::default()
+                },
+                ..ProfileKey::default()
+            },
+        )
+        .unwrap();
+        core.console_attach();
+        let run_id = core.console_run(6).expect("脚本应启动");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut text = String::new();
+        let mut closed = None;
+        while std::time::Instant::now() < deadline && closed.is_none() {
+            for event in core.poll() {
+                if let CoreEvent::Console(payload) = event {
+                    match payload {
+                        ConsoleEventPayload::Output { chunks, .. } => {
+                            for chunk in chunks {
+                                for line in chunk.lines {
+                                    text.push_str(&line.text);
+                                    text.push('\n');
+                                }
+                            }
+                        }
+                        ConsoleEventPayload::Closed {
+                            run_id: id, status, ..
+                        } => closed = Some((id, status)),
+                        _ => {}
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let (closed_id, status) = closed.expect("脚本未在 10 s 内结束");
+        assert_eq!(closed_id, run_id);
+        assert_eq!(status, "ok");
+        assert!(text.contains("hello-console"), "未收到输出：{text}");
+        assert!(core.console_tabs().iter().any(|tab| tab.slot == 6));
+    }
+
+    #[test]
+    fn console_run_rejects_non_script_action() {
+        let (core, _) = core_with_profile("console-not-script");
+        let error = core.console_run(6).unwrap_err();
+        assert!(error.contains("E_NOT_SCRIPT"), "{error}");
+    }
+
+    #[test]
+    fn console_event_payload_is_tagged_with_kind() {
+        let event = CoreEvent::Console(ConsoleEventPayload::Reset {
+            revision: 1,
+            slot: 3,
+            reason: "overflow".to_string(),
+        });
+        assert_eq!(event.name(), "console-event");
+        let payload = event.payload();
+        assert_eq!(payload["kind"], "reset");
+        assert_eq!(payload["slot"], 3);
     }
 
     #[test]

@@ -9,11 +9,20 @@
 //! `launch` 走 `ShellExecuteW`（不经过 cmd/powershell 拼接）。
 
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+#[cfg(not(windows))]
+use std::process::Stdio;
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+pub mod console;
+
+pub use console::{
+    ConsoleLine, ConsoleState, RunStatus, Stream, TabInfo, Take, MAX_LINES_PER_TAB,
+    MAX_BYTES_PER_TAB, MAX_CONCURRENT_SCRIPTS, MAX_PENDING_LINES,
+};
 
 /// 同一动作的冷却时间（设备事件重发/连按的第二道保险）。
 pub const COOLDOWN: Duration = Duration::from_millis(300);
@@ -32,6 +41,8 @@ pub struct ActionSpec {
     /// `powershell` | `pwsh` | `cmd`
     pub shell: String,
     pub timeout_ms: u64,
+    /// tab 标题；空则用目标文件名。
+    pub name: Option<String>,
 }
 
 impl ActionSpec {
@@ -48,7 +59,13 @@ impl ActionSpec {
             args: args.into(),
             shell: shell.into(),
             timeout_ms,
+            name: None,
         }
+    }
+
+    pub fn with_name(mut self, name: Option<String>) -> Self {
+        self.name = name.filter(|name| !name.trim().is_empty());
+        self
     }
 
     pub fn summary(&self) -> String {
@@ -103,7 +120,7 @@ impl Runner for SystemRunner {
                 shell_open(target, "")?;
                 Ok(format!("已请求打开 URL · {target}"))
             }
-            "script" => run_script(spec, target),
+            "script" => Err("script 由控制台执行（Dispatcher::run_script）".to_string()),
             other => Err(format!("未知动作类型：{other}")),
         }
     }
@@ -174,57 +191,8 @@ fn shell_open(target: &str, parameters: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run_script(spec: &ActionSpec, target: &str) -> Result<String, String> {
-    let mut command = match spec.shell.as_str() {
-        "cmd" => {
-            let mut command = Command::new("cmd.exe");
-            command.arg("/C").arg(target).args(split_args(&spec.args));
-            command
-        }
-        "pwsh" => {
-            let mut command = Command::new("pwsh.exe");
-            command
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", target])
-                .args(split_args(&spec.args));
-            command
-        }
-        _ => {
-            let mut command = Command::new("powershell.exe");
-            command
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", target])
-                .args(split_args(&spec.args));
-            command
-        }
-    };
-    hidden(&mut command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("脚本启动失败：{error}"))?;
-
-    let timeout = Duration::from_millis(spec.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS));
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if status.success() {
-                    return Ok(format!("脚本完成（{} ms）", started.elapsed().as_millis()));
-                }
-                return Err(format!("脚本退出码 {:?}", status.code()));
-            }
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                return Err(format!("脚本超时（{} ms），已终止", timeout.as_millis()));
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(25)),
-            Err(error) => return Err(format!("等待脚本失败：{error}")),
-        }
-    }
-}
-
 /// Windows 下隐藏子进程窗口；其它平台无操作。
+#[allow(dead_code)]
 fn hidden(command: &mut Command) {
     #[cfg(windows)]
     {
@@ -299,10 +267,14 @@ struct Job {
 }
 
 /// 异步动作派发器：`dispatch()` 只入队，结果通过 `try_recv()` 取回。
+///
+/// 脚本不走这个队列：`run_script()` 直接创建控制台会话（ADR-024），
+/// 否则一个长脚本会堵住后续所有按键动作。
 pub struct Dispatcher {
     tx: SyncSender<Job>,
     rx: Receiver<JobResult>,
     last: Mutex<HashMap<u8, Instant>>,
+    console: Arc<ConsoleState>,
     // 持有发送端即可；线程在通道关闭后自然退出。
     _worker: thread::JoinHandle<()>,
 }
@@ -319,25 +291,40 @@ impl Dispatcher {
             tx,
             rx,
             last: Mutex::new(HashMap::new()),
+            console: Arc::new(ConsoleState::new()),
             _worker: worker,
         }
     }
 
-    /// 入队；`Err` 是给 UI 的可读原因（冷却中 / 队列满）。
-    pub fn dispatch(&self, slot: u8, action_id: u8, spec: ActionSpec) -> Result<(), String> {
-        {
-            let mut last = self.last.lock().map_err(|_| "冷却表锁损坏".to_string())?;
-            if let Some(previous) = last.get(&action_id) {
-                if previous.elapsed() < COOLDOWN {
-                    return Err(format!("动作冷却中（{} ms）", COOLDOWN.as_millis()));
-                }
-            }
-            last.insert(action_id, Instant::now());
-            if last.len() > 128 {
-                let cutoff = Instant::now() - COOLDOWN;
-                last.retain(|_, at| *at > cutoff);
+    pub fn console(&self) -> &Arc<ConsoleState> {
+        &self.console
+    }
+
+    /// 冷却检查；`bypass` 为真时放行（手动运行）。
+    fn touch_cooldown(&self, action_id: u8, bypass: bool) -> Result<(), String> {
+        if bypass {
+            return Ok(());
+        }
+        let mut last = self.last.lock().map_err(|_| "冷却表锁损坏".to_string())?;
+        if let Some(previous) = last.get(&action_id) {
+            if previous.elapsed() < COOLDOWN {
+                return Err(format!("动作冷却中（{} ms）", COOLDOWN.as_millis()));
             }
         }
+        last.insert(action_id, Instant::now());
+        if last.len() > 128 {
+            let cutoff = Instant::now() - COOLDOWN;
+            last.retain(|_, at| *at > cutoff);
+        }
+        Ok(())
+    }
+
+    /// 非脚本动作入队；`Err` 是给 UI 的可读原因（冷却中 / 队列满）。
+    pub fn dispatch(&self, slot: u8, action_id: u8, spec: ActionSpec) -> Result<(), String> {
+        if spec.kind == "script" {
+            return Err("script 请用 run_script（控制台会话）".to_string());
+        }
+        self.touch_cooldown(action_id, false)?;
 
         if let Err(error) = self.tx.try_send(Job {
             slot,
@@ -353,11 +340,52 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// 启动一次脚本运行；`manual` 为真时跳过冷却（手动「运行」）。
+    pub fn run_script(
+        &self,
+        slot: u8,
+        action_id: u8,
+        spec: &ActionSpec,
+        manual: bool,
+    ) -> Result<u64, String> {
+        self.touch_cooldown(action_id, manual)?;
+        // `timeout_ms = 0` 表示不限时：适合 `uv`/`npm` 这类首次运行要拉环境、可能超过 1 分钟的场景。
+        let timeout = if spec.timeout_ms == 0 {
+            None
+        } else {
+            Some(Duration::from_millis(
+                spec.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            ))
+        };
+        match self.console.run(slot, action_id, spec, timeout) {
+            Ok(run_id) => Ok(run_id),
+            Err(error) => {
+                if !manual {
+                    if let Ok(mut last) = self.last.lock() {
+                        last.remove(&action_id);
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub fn try_recv(&self) -> Option<JobResult> {
         match self.rx.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
         }
+    }
+
+    /// 应用退出或 `Core` 释放时终止所有脚本。
+    pub fn shutdown(&self) {
+        self.console.shutdown();
+    }
+}
+
+impl Drop for Dispatcher {
+    fn drop(&mut self) {
+        self.console.shutdown();
     }
 }
 

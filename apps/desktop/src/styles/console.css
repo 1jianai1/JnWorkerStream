@@ -1,0 +1,265 @@
+/* 脚本控制台（P2g，ADR-024） */
+
+.page--actions .page-body {
+  overflow: hidden;
+}
+
+.page-body--actions {
+  min-height: 0;
+}
+
+.console-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--jn-color-hairline);
+  border-radius: var(--jn-radius-md);
+  background: var(--jn-color-surface-card);
+  overflow: hidden;
+}
+
+/* ---------- tab 条 ---------- */
+
+.console-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 6px 0;
+  border-bottom: 1px solid var(--jn-color-hairline);
+  background: var(--jn-color-surface-soft);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex: 0 0 auto;
+}
+
+.console-tab {
+  display: flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--jn-radius-sm) var(--jn-radius-sm) 0 0;
+  background: transparent;
+  color: var(--jn-color-mute);
+  max-width: 260px;
+}
+
+.console-tab.is-active {
+  background: var(--jn-color-surface-card);
+  border-color: var(--jn-color-hairline);
+  color: var(--jn-color-ink);
+}
+
+.console-tab__button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 6px 7px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: var(--jn-font-caption);
+  cursor: pointer;
+}
+
+.console-tab__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-tab__runs {
+  color: var(--jn-color-mute);
+  font: var(--jn-font-code);
+  font-size: 11px;
+}
+
+.console-tab__close {
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--jn-color-mute);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.console-tab__close:hover,
+.console-tab__close:focus-visible {
+  color: var(--jn-color-danger);
+}
+
+.console-tab__action {
+  margin-left: auto;
+  align-self: center;
+  padding: 4px 10px;
+  border: 1px solid var(--jn-color-hairline);
+  border-radius: var(--jn-radius-sm);
+  background: var(--jn-color-surface-card);
+  color: var(--jn-color-ink);
+  font: var(--jn-font-caption);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.console-tab__action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.console-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--jn-color-hairline);
+}
+
+.console-dot--running {
+  background: var(--jn-color-success);
+  animation: console-pulse 1.2s ease-in-out infinite;
+}
+
+.console-dot--ok {
+  background: var(--jn-color-success);
+}
+
+.console-dot--failed {
+  background: var(--jn-color-danger);
+}
+
+.console-dot--timeout {
+  background: var(--jn-color-warning);
+}
+
+.console-dot--killed,
+.console-dot--idle {
+  background: var(--jn-color-hairline);
+}
+
+.nav-badge--running {
+  background: var(--jn-color-success-soft);
+  color: var(--jn-color-success);
+}
+
+@keyframes console-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-dot--running { animation: none; }
+}
+
+/* ---------- 终端 ---------- */
+
+.console-terminal {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--jn-color-surface-dark);
+  color: var(--jn-color-on-dark);
+  font: var(--jn-font-code);
+  contain: content;
+}
+
+.console-terminal__empty {
+  color: var(--jn-color-on-dark-mute);
+  font: var(--jn-font-caption);
+  padding: 8px 0;
+}
+
+.console-terminal__earlier {
+  display: block;
+  margin: 0 auto 8px;
+  padding: 2px 10px;
+  border: 1px solid var(--jn-color-on-dark-mute);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--jn-color-on-dark-mute);
+  font: var(--jn-font-caption);
+  cursor: pointer;
+}
+
+.console-terminal__earlier:hover {
+  color: var(--jn-color-on-dark);
+  border-color: var(--jn-color-on-dark);
+}
+
+.console-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.console-line--system {
+  color: var(--jn-color-on-dark-mute);
+}
+
+.console-line--stderr {
+  color: #f0a6a0;
+}
+
+/* ---------- 输入行 ---------- */
+
+.console-input {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--jn-color-hairline);
+  background: var(--jn-color-surface-card);
+}
+
+.console-input__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.console-input__prompt {
+  color: var(--jn-color-mute);
+  font: var(--jn-font-code-strong);
+}
+
+.console-input__meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 18px;
+  font: var(--jn-font-caption);
+}
+
+.console-input__error {
+  color: var(--jn-color-danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--jn-color-hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--jn-color-mute);
+  font: var(--jn-font-caption);
+  cursor: pointer;
+}
+
+.console-follow.is-on {
+  color: var(--jn-color-ink);
+  border-color: var(--jn-color-hairline);
+  background: var(--jn-color-surface-soft);
+}
+
+@media (max-width: 900px) {
+  .console-tab__action {
+    display: none;
+  }
+}

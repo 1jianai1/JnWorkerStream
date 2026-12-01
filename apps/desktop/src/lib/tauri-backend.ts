@@ -3,8 +3,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type { ApplyResult, Backend, ConfigIssue } from "./backend";
 import type {
+  ActionKind,
   AppSettings,
   AppState,
+  ConsoleEvent,
+  ConsoleLine,
+  ConsoleStatus,
+  ConsoleStream,
+  ConsoleTab,
   DeepPartial,
   DeviceKeysState,
   InjectMode,
@@ -92,6 +98,61 @@ interface KeyActionDto {
   note: string;
 }
 
+interface ConsoleTabDto {
+  slot: number;
+  action_id: number;
+  title: string;
+  shell: string;
+  target: string;
+  status: string;
+  runs: number;
+  dropped_lines: number;
+  run_id?: number;
+  pid?: number;
+  started_at_ms?: number;
+  elapsed_ms: number;
+  exit_code?: number;
+  last_seq: number;
+  eligible: boolean;
+}
+
+interface ConsoleLineDto {
+  seq: number;
+  stream: string;
+  text: string;
+}
+
+interface ConsoleReadDto {
+  tab: ConsoleTabDto;
+  lines: ConsoleLineDto[];
+  last_seq: number;
+}
+
+interface ConsoleEventDto {
+  kind: "opened" | "output" | "closed" | "reset";
+  revision: number;
+  slot?: number;
+  run_id?: number;
+  run_no?: number;
+  action_id?: number;
+  title?: string;
+  shell?: string;
+  target?: string;
+  pid?: number;
+  at_ms?: number;
+  chunks?: Array<{
+    slot: number;
+    run_id: number;
+    stream: string;
+    lines: Array<{ seq: number; text: string }>;
+  }>;
+  status?: string;
+  exit_code?: number;
+  elapsed_ms?: number;
+  dropped_lines?: number;
+  reason?: string;
+}
+
 interface LinkStateEvent {
   revision: number;
   state: string;
@@ -156,6 +217,7 @@ export class TauriBackend implements Backend {
   private state: AppState;
   private readonly listeners = new Set<() => void>();
   private readonly keyEventListeners = new Set<(event: KeyPressEvent) => void>();
+  private readonly consoleListeners = new Set<(event: ConsoleEvent) => void>();
   private unlisten: UnlistenFn[] = [];
   private refreshTimer?: number;
   private disposed = false;
@@ -189,6 +251,7 @@ export class TauriBackend implements Backend {
       listen<DeviceKeysState>("keys-state", (event) => this.onKeysState(event.payload)),
       listen<KeyEventDto>("key-event", (event) => this.onKeyEvent(event.payload)),
       listen<KeyActionDto>("key-action", (event) => this.onKeyAction(event.payload)),
+      listen<ConsoleEventDto>("console-event", (event) => this.onConsoleEvent(event.payload)),
     ]);
     for (const result of settled) {
       if (result.status === "fulfilled") {
@@ -749,11 +812,154 @@ export class TauriBackend implements Backend {
       this.addLog("warn", "key", `拉取设备配置失败：${commandError(error)}`);
     }
   };
+
+  // ---- 脚本控制台（P2g，ADR-024） -------------------------------
+
+  consoleTabs = async (): Promise<ConsoleTab[]> => {
+    const tabs = await invoke<ConsoleTabDto[]>("console_list");
+    return tabs.map(toConsoleTab);
+  };
+
+  consoleRead = async (
+    slot: number,
+    fromSeq = 0,
+  ): Promise<{ tab: ConsoleTab; lines: ConsoleLine[]; lastSeq: number }> => {
+    const dto = await invoke<ConsoleReadDto>("console_read", { slot, fromSeq });
+    return {
+      tab: toConsoleTab(dto.tab),
+      lines: dto.lines.map(toConsoleLine),
+      lastSeq: dto.last_seq,
+    };
+  };
+
+  consoleRun = async (slot: number): Promise<{ runId: number }> =>
+    invoke<{ runId: number }>("console_run", { slot });
+
+  consoleInput = async (slot: number, text: string): Promise<void> => {
+    await invoke("console_input", { slot, text });
+  };
+
+  consoleKill = async (slot: number): Promise<void> => {
+    await invoke("console_kill", { slot });
+  };
+
+  consoleClear = async (slot: number): Promise<void> => {
+    await invoke("console_clear", { slot });
+  };
+
+  consoleClose = async (slot: number): Promise<void> => {
+    await invoke("console_close", { slot });
+  };
+
+  consoleAttach = async (): Promise<void> => {
+    await invoke("console_attach");
+  };
+
+  consoleDetach = async (): Promise<void> => {
+    await invoke("console_detach");
+  };
+
+  subscribeConsole = (listener: (event: ConsoleEvent) => void): (() => void) => {
+    this.consoleListeners.add(listener);
+    return () => this.consoleListeners.delete(listener);
+  };
+
+  pickPath = async (mode: "file" | "folder", kind?: ActionKind): Promise<string | null> =>
+    invoke<string | null>("pick_path", { mode, kind: kind ?? null });
+
+  private onConsoleEvent(payload: ConsoleEventDto): void {
+    const event = toConsoleEvent(payload);
+    if (!event) return;
+    for (const listener of this.consoleListeners) listener(event);
+  }
 }
 
 /** 深拷贝一份按键配置（避免草稿与已保存共享引用）。 */
 function cloneKey(config: KeyConfig): KeyConfig {
   return JSON.parse(JSON.stringify(config)) as KeyConfig;
+}
+
+function toConsoleStatus(value: string | undefined): ConsoleStatus {
+  switch (value) {
+    case "running":
+    case "ok":
+    case "failed":
+    case "timeout":
+    case "killed":
+      return value;
+    default:
+      return "idle";
+  }
+}
+
+function toConsoleStream(value: string): ConsoleStream {
+  return value === "stderr" || value === "system" ? value : "stdout";
+}
+
+function toConsoleLine(dto: ConsoleLineDto): ConsoleLine {
+  return { seq: dto.seq, stream: toConsoleStream(dto.stream), text: dto.text };
+}
+
+function toConsoleTab(dto: ConsoleTabDto): ConsoleTab {
+  return {
+    slot: dto.slot,
+    actionId: dto.action_id,
+    title: dto.title,
+    shell: dto.shell,
+    target: dto.target,
+    status: toConsoleStatus(dto.status),
+    runs: dto.runs,
+    droppedLines: dto.dropped_lines,
+    runId: dto.run_id,
+    pid: dto.pid,
+    startedAtMs: dto.started_at_ms,
+    elapsedMs: dto.elapsed_ms,
+    exitCode: dto.exit_code,
+    lastSeq: dto.last_seq,
+    eligible: dto.eligible,
+  };
+}
+
+function toConsoleEvent(dto: ConsoleEventDto): ConsoleEvent | null {
+  switch (dto.kind) {
+    case "opened":
+      return {
+        kind: "opened",
+        slot: dto.slot ?? 0,
+        runId: dto.run_id ?? 0,
+        runNo: dto.run_no ?? 1,
+        actionId: dto.action_id ?? 0,
+        title: dto.title ?? "",
+        shell: dto.shell ?? "",
+        target: dto.target ?? "",
+        pid: dto.pid ?? 0,
+        atMs: dto.at_ms ?? Date.now(),
+      };
+    case "output":
+      return {
+        kind: "output",
+        chunks: (dto.chunks ?? []).map((chunk) => ({
+          slot: chunk.slot,
+          runId: chunk.run_id,
+          stream: toConsoleStream(chunk.stream),
+          lines: chunk.lines,
+        })),
+      };
+    case "closed":
+      return {
+        kind: "closed",
+        slot: dto.slot ?? 0,
+        runId: dto.run_id ?? 0,
+        status: toConsoleStatus(dto.status),
+        exitCode: dto.exit_code,
+        elapsedMs: dto.elapsed_ms ?? 0,
+        droppedLines: dto.dropped_lines ?? 0,
+      };
+    case "reset":
+      return { kind: "reset", slot: dto.slot ?? 0, reason: "overflow" };
+    default:
+      return null;
+  }
 }
 
 /**

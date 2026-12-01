@@ -95,7 +95,7 @@ impl Default for ProfileAction {
             target: String::new(),
             args: String::new(),
             shell: "powershell".to_string(),
-            timeout_ms: 5_000,
+            timeout_ms: 15_000,
             name: None,
         }
     }

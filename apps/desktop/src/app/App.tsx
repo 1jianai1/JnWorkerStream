@@ -3,6 +3,7 @@ import { I18nProvider } from "../lib/i18n";
 import { ToastProvider } from "../lib/toast";
 import type { Locale } from "../lib/i18n-core";
 import { backend } from "../lib/ipc";
+import { initConsole } from "../lib/console-store";
 import { useAppState } from "../lib/store";
 import { useHashRoute, type AppRoute } from "../lib/router";
 import { AppShell } from "./AppShell";
@@ -11,7 +12,7 @@ import { LogsPage } from "../features/logs/LogsPage";
 import { AudioPage } from "../features/audio/AudioPage";
 import { KeysPage } from "../features/keys/KeysPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
-import { PlaceholderPage } from "../features/PlaceholderPage";
+import { ActionsPage } from "../features/actions/ActionsPage";
 
 export function App() {
   const state = useAppState();
@@ -19,6 +20,10 @@ export function App() {
 
   const onLocaleChange = useCallback((locale: Locale) => {
     void backend.updateSettings({ ui: { locale } });
+  }, []);
+
+  useEffect(() => {
+    initConsole();
   }, []);
 
   useEffect(() => {
@@ -41,7 +46,7 @@ export function App() {
       case "settings":
         return <SettingsPage />;
       case "actions":
-        return <PlaceholderPage kind="actions" onBack={() => navigate("link")} />;
+        return <ActionsPage />;
       default:
         return <LinkPage />;
     }

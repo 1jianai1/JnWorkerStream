@@ -290,3 +290,66 @@ export interface KeyPressEvent {
 export type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
 };
+
+/** ---------------- 脚本控制台（P2g，ADR-024） ---------------- */
+
+export type ConsoleStatus = "idle" | "running" | "ok" | "failed" | "timeout" | "killed";
+export type ConsoleStream = "stdout" | "stderr" | "system";
+
+export interface ConsoleLine {
+  seq: number;
+  stream: ConsoleStream;
+  text: string;
+}
+
+export interface ConsoleTab {
+  slot: number;
+  actionId: number;
+  title: string;
+  shell: string;
+  target: string;
+  status: ConsoleStatus;
+  runs: number;
+  droppedLines: number;
+  runId?: number;
+  pid?: number;
+  startedAtMs?: number;
+  elapsedMs: number;
+  exitCode?: number;
+  lastSeq: number;
+  /** 该槽当前是否仍是脚本动作（键位页改动后变 false，tab 仍保留）。 */
+  eligible: boolean;
+}
+
+export type ConsoleEvent =
+  | {
+      kind: "opened";
+      slot: number;
+      runId: number;
+      runNo: number;
+      actionId: number;
+      title: string;
+      shell: string;
+      target: string;
+      pid: number;
+      atMs: number;
+    }
+  | {
+      kind: "output";
+      chunks: Array<{
+        slot: number;
+        runId: number;
+        stream: ConsoleStream;
+        lines: Array<{ seq: number; text: string }>;
+      }>;
+    }
+  | {
+      kind: "closed";
+      slot: number;
+      runId: number;
+      status: ConsoleStatus;
+      exitCode?: number;
+      elapsedMs: number;
+      droppedLines: number;
+    }
+  | { kind: "reset"; slot: number; reason: "overflow" };

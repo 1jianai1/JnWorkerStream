@@ -1,6 +1,7 @@
 import type { AppRoute } from "../lib/router";
 import type { AppState } from "../lib/types";
 import { useI18n } from "../lib/i18n";
+import { useConsoleRunningCount } from "../lib/console-store";
 import { Icon, type IconName } from "../components/Icon";
 
 const groups: Array<{ labelKey: string; items: Array<{ route: AppRoute | null; labelKey: string; icon: IconName; badgeKey?: string; disabled?: boolean }> }> = [
@@ -10,6 +11,7 @@ const groups: Array<{ labelKey: string; items: Array<{ route: AppRoute | null; l
       { route: "link", labelKey: "nav.link", icon: "activity" },
       { route: "logs", labelKey: "nav.logs", icon: "terminal" },
       { route: "audio", labelKey: "nav.audio", icon: "wave" },
+      { route: "actions", labelKey: "nav.actions", icon: "zap" },
     ],
   },
   {
@@ -22,7 +24,6 @@ const groups: Array<{ labelKey: string; items: Array<{ route: AppRoute | null; l
   {
     labelKey: "nav.section.later",
     items: [
-      { route: "actions", labelKey: "nav.actions", icon: "zap", badgeKey: "nav.laterBadge", disabled: true },
       { route: null, labelKey: "nav.ai", icon: "sparkles", badgeKey: "nav.laterBadgeAi", disabled: true },
     ],
   },
@@ -38,6 +39,7 @@ export function Sidebar({
   state: AppState;
 }) {
   const { t } = useI18n();
+  const runningScripts = useConsoleRunningCount();
   return (
     <nav className="sidebar" aria-label={t("app.name")}>
       {groups.map((group) => (
@@ -56,6 +58,11 @@ export function Sidebar({
                 <Icon name={item.icon} size={17} />
               </span>
               <span className="nav-label">{t(item.labelKey)}</span>
+              {item.route === "actions" && runningScripts > 0 ? (
+                <span className="nav-badge nav-badge--running" title={t("actions.runningCount", { count: runningScripts })}>
+                  {runningScripts}
+                </span>
+              ) : null}
               {item.badgeKey ? <span className="nav-badge">{t(item.badgeKey)}</span> : null}
             </button>
           ))}

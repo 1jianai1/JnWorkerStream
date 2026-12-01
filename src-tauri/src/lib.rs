@@ -9,11 +9,14 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use kb_app::{Core, KeyConfigInput, KeysSnapshot, Profile, ProfileKey, Snapshot};
+use kb_app::{ConsoleReadDto, ConsoleTabDto, Core, KeyConfigInput, KeysSnapshot, Profile, ProfileKey, Snapshot};
 use kb_profile::ProfileStore;
 use kb_transport::{BleCfg, TransportError};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
+
+#[cfg(windows)]
+mod dialogs;
 
 /// 命令错误（`docs/interfaces.md` §1.4）。
 #[derive(Debug, Serialize)]
@@ -398,6 +401,140 @@ fn profile_put_layout(
         .map_err(|message| CommandError::new("E_PROFILE", message))
 }
 
+// ---- 脚本控制台（P2g，ADR-024） ----------------------------------------
+
+fn console_error(message: String) -> CommandError {
+    let code = if message.starts_with("E_NO_RUN") {
+        "E_NO_RUN"
+    } else if message.starts_with("E_BUSY") {
+        "E_BUSY"
+    } else if message.starts_with("E_NOT_SCRIPT") {
+        "E_NOT_SCRIPT"
+    } else {
+        "E_CONSOLE"
+    };
+    CommandError::new(code, message)
+}
+
+/// `console.list`：全部 tab 元数据（不含行）。
+#[tauri::command]
+fn console_list(state: tauri::State<'_, AppState>) -> Result<Vec<ConsoleTabDto>, CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    Ok(core.console_tabs())
+}
+
+/// `console.read`：取 `seq > fromSeq` 的行（最多 2 000 行）。
+#[tauri::command]
+fn console_read(
+    slot: u8,
+    from_seq: Option<u64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConsoleReadDto, CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    core.console_read(slot, from_seq.unwrap_or(0))
+        .map_err(console_error)
+}
+
+/// `console.run`：手动试运行（跳过冷却，仍受同槽互斥）。
+#[tauri::command]
+fn console_run(
+    slot: u8,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    let run_id = core.console_run(slot).map_err(console_error)?;
+    Ok(serde_json::json!({ "runId": run_id }))
+}
+
+/// `console.input`：向脚本 stdin 写一行。
+#[tauri::command]
+fn console_input(
+    slot: u8,
+    text: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    core.console_input(slot, &text).map_err(console_error)
+}
+
+/// `console.kill`：终止运行，保留 tab 与输出。
+#[tauri::command]
+fn console_kill(slot: u8, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    core.console_kill(slot).map_err(console_error)
+}
+
+/// `console.clear`：只清行。
+#[tauri::command]
+fn console_clear(slot: u8, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    core.console_clear(slot);
+    Ok(())
+}
+
+/// `console.close`：杀进程 + 删除会话。
+#[tauri::command]
+fn console_close(slot: u8, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    let core = state.core.lock().map_err(|_| CommandError::lock())?;
+    core.console_close(slot);
+    Ok(())
+}
+
+/// `console.attach`：开启输出推送（页面挂载）。
+#[tauri::command]
+fn console_attach(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .console_attach();
+    Ok(())
+}
+
+/// `console.detach`：停止输出推送（页面卸载）。
+#[tauri::command]
+fn console_detach(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .core
+        .lock()
+        .map_err(|_| CommandError::lock())?
+        .console_detach();
+    Ok(())
+}
+
+/// `pick_path`：原生文件/文件夹选择框（键位页「浏览」）。
+///
+/// `mode = "folder"` 用于 `openPath`（它要的是路径/目录，不是具体文件）。
+#[tauri::command]
+fn pick_path(
+    app: tauri::AppHandle,
+    mode: String,
+    kind: Option<String>,
+) -> Result<Option<String>, CommandError> {
+    #[cfg(windows)]
+    {
+        let owner = app
+            .get_webview_window("main")
+            .and_then(|window| window.hwnd().ok())
+            .map(|handle| handle.0 as isize)
+            .unwrap_or(0);
+        let result = if mode == "folder" {
+            dialogs::pick_folder(owner)
+        } else {
+            dialogs::pick_file(kind.as_deref().unwrap_or("all"), owner)
+        };
+        result.map_err(|message| CommandError::new("E_DIALOG", message))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&app, &mode, &kind);
+        Err(CommandError::new(
+            "E_NOT_IMPLEMENTED",
+            "文件选择框目前仅 Windows 支持",
+        ))
+    }
+}
+
 /// 10 ms 轮询核心，把事件按冻结名字 emit 给前端。
 fn spawn_poller(app: tauri::AppHandle) {
     std::thread::Builder::new()
@@ -465,6 +602,16 @@ pub fn run() {
             profile_get,
             profile_put_key,
             profile_put_layout,
+            console_list,
+            console_read,
+            console_run,
+            console_input,
+            console_kill,
+            console_clear,
+            console_close,
+            console_attach,
+            console_detach,
+            pick_path,
         ])
         .setup(|app| {
             #[cfg(windows)]
@@ -503,6 +650,15 @@ pub fn run() {
             })?;
             spawn_poller(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(state) = window.try_state::<AppState>() {
+                    if let Ok(core) = state.core.lock() {
+                        core.shutdown_scripts();
+                    }
+                }
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running JnWorkerStream");

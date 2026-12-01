@@ -1,4 +1,15 @@
-import type { AppSettings, AppState, DeepPartial, InjectMode, KeyConfig, KeyPressEvent } from "./types";
+import type {
+  ActionKind,
+  AppSettings,
+  AppState,
+  ConsoleEvent,
+  ConsoleLine,
+  ConsoleTab,
+  DeepPartial,
+  InjectMode,
+  KeyConfig,
+  KeyPressEvent,
+} from "./types";
 
 export interface ConfigIssue {
   corrupt: boolean;
@@ -57,4 +68,32 @@ export interface Backend {
    * 之后不再显示"未标定"横幅。
    */
   confirmLayout(): Promise<void>;
+
+  // ---- 脚本控制台（P2g，ADR-024） ----
+  /** 全部会话 tab（不含行）。 */
+  consoleTabs(): Promise<ConsoleTab[]>;
+  /** 取 `seq > fromSeq` 的行；`lastSeq` 用于去重。 */
+  consoleRead(slot: number, fromSeq?: number): Promise<{ tab: ConsoleTab; lines: ConsoleLine[]; lastSeq: number }>;
+  /** 手动试运行（不需要设备）。 */
+  consoleRun(slot: number): Promise<{ runId: number }>;
+  /** 向脚本 stdin 写一行。 */
+  consoleInput(slot: number, text: string): Promise<void>;
+  /** 终止运行，保留 tab。 */
+  consoleKill(slot: number): Promise<void>;
+  /** 只清行。 */
+  consoleClear(slot: number): Promise<void>;
+  /** 杀进程并删除会话。 */
+  consoleClose(slot: number): Promise<void>;
+  /** 页面挂载：开始接收 `console-event`（含输出）。 */
+  consoleAttach(): Promise<void>;
+  /** 页面卸载：停止接收输出（opened/closed 仍会到达）。 */
+  consoleDetach(): Promise<void>;
+  /** 订阅控制台事件，返回取消订阅函数。 */
+  subscribeConsole(listener: (event: ConsoleEvent) => void): () => void;
+
+  /**
+   * 原生文件/文件夹选择框（Windows `GetOpenFileNameW` / `SHBrowseForFolderW`）。
+   * `openPath` 传 `folder`；取消返回 `null`。
+   */
+  pickPath(mode: "file" | "folder", kind?: ActionKind): Promise<string | null>;
 }

@@ -450,9 +450,13 @@
         "args": "参数",
         "shell": "脚本引擎",
         "timeout": "超时",
+        "timeoutHint": "0 = 不限时（首次跑 uv/npm 等需要拉环境时建议）",
         "dropzone": "拖入 .exe / .lnk / .bat / .ps1 / 文件 / 文件夹",
         "dropzoneHint": "拖入后只解析，确认后才绑定。P1 不上传、不执行。",
         "browse": "浏览…",
+        "browseFolder": "选择文件夹…",
+        "browseHint": "选择程序或文件",
+        "browseFolderHint": "选择要打开的文件夹",
         "pathMissing": "路径不存在或不可访问。",
         "targetRequired": "请填写目标路径。",
         "confirmImport": "导入为动作",
@@ -728,6 +732,40 @@
     }
   },
   "actions": {
+    "title": "动作与脚本",
+    "subtitle": "按键触发的脚本按槽位分窗；可直接输入回答脚本的提问。",
+    "runningCount": "{count} 个脚本运行中",
+    "tab": {
+      "slot": "槽位 "
+    },
+    "tabs": {
+      "label": "脚本窗口",
+      "close": "关闭窗口"
+    },
+    "toolbar": {
+      "run": "运行",
+      "kill": "终止",
+      "killAll": "全部终止",
+      "clear": "清空",
+      "follow": "自动滚动",
+      "focus": "定位"
+    },
+    "empty": {
+      "title": "还没有脚本窗口",
+      "text": "按下已绑定脚本的键，或选择下面的脚本手动运行。",
+      "noScripts": "还没有键绑定脚本：到「键位配置」把某个键的动作设为脚本。",
+      "script": "脚本"
+    },
+    "terminal": {
+      "empty": "等待脚本输出…",
+      "earlier": "加载更早"
+    },
+    "input": {
+      "placeholder": "输入一行发送给当前脚本（回车发送）",
+      "disabled": "脚本未运行，无法输入",
+      "send": "发送",
+      "meta": "{runs} 次运行 · 已丢弃 {dropped} 行"
+    },
     "placeholderTitle": "动作与脚本",
     "placeholderText": "动作编辑、拖拽导入与脚本执行在 P2f 随设备配置协议一起交付。",
     "back": "返回连接"

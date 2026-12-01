@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useI18n } from "../../../lib/i18n";
+import { backend } from "../../../lib/ipc";
 import type { ActionKind, HostAction } from "../../../lib/types";
 import { Button, Field } from "../../../components/primitives";
-import { Icon } from "../../../components/Icon";
 
 const kinds: ActionKind[] = ["launch", "openPath", "openUrl", "script"];
 
@@ -16,9 +16,21 @@ export function ActionForm({
   showErrors: boolean;
 }) {
   const { t } = useI18n();
-  const [dragging, setDragging] = useState(false);
+  const [browseError, setBrowseError] = useState<string | null>(null);
   const targetMissing = action.target.trim() === "";
   const needsTarget = action.kind !== "script" || action.target.trim() === "";
+  const wantsFolder = action.kind === "openPath";
+  const canBrowse = action.kind !== "openUrl";
+
+  const browse = async () => {
+    setBrowseError(null);
+    try {
+      const picked = await backend.pickPath(wantsFolder ? "folder" : "file", action.kind);
+      if (picked) onChange({ ...action, target: picked });
+    } catch (error) {
+      setBrowseError(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   return (
     <div className="action-form">
@@ -49,10 +61,19 @@ export function ActionForm({
             placeholder={action.kind === "openUrl" ? "https://example.com" : t("keys.panel.action.targetPlaceholder")}
             onChange={(event) => onChange({ ...action, target: event.target.value })}
           />
-          <Button variant="secondary" size="sm" icon="folder" disabled title={t("keys.panel.action.dropzoneHint")}>
-            {t("keys.panel.action.browse")}
-          </Button>
+          {canBrowse ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="folder"
+              onClick={() => void browse()}
+              title={wantsFolder ? t("keys.panel.action.browseFolderHint") : t("keys.panel.action.browseHint")}
+            >
+              {wantsFolder ? t("keys.panel.action.browseFolder") : t("keys.panel.action.browse")}
+            </Button>
+          ) : null}
         </div>
+        {browseError ? <span className="field__error" role="alert">{browseError}</span> : null}
       </Field>
 
       <Field label={t("keys.panel.action.name")} htmlFor="action-name">
@@ -88,43 +109,29 @@ export function ActionForm({
               <option value="cmd">CMD</option>
             </select>
           </Field>
-          <Field label={t("keys.panel.action.timeout")} htmlFor="action-timeout">
+          <Field
+            label={t("keys.panel.action.timeout")}
+            htmlFor="action-timeout"
+            hint={t("keys.panel.action.timeoutHint")}
+          >
             <div className="input-group">
               <input
                 id="action-timeout"
                 className="input tabular"
                 type="number"
-                min={100}
+                min={0}
                 max={60000}
                 step={100}
                 value={action.timeoutMs}
-                onChange={(event) => onChange({ ...action, timeoutMs: Number(event.target.value) })}
+                onChange={(event) =>
+                  onChange({ ...action, timeoutMs: Math.max(0, Number(event.target.value) || 0) })
+                }
               />
               <span className="input-group__suffix">ms</span>
             </div>
           </Field>
         </div>
       ) : null}
-
-      <div
-        className={`dropzone${dragging ? " is-dragging" : ""}`}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          const file = event.dataTransfer.files[0];
-          if (!file) return;
-          onChange({ ...action, kind: "launch", target: file.name });
-        }}
-      >
-        <Icon name="file" size={20} />
-        <span>{t("keys.panel.action.dropzone")}</span>
-        <span className="field__hint">{t("keys.panel.action.dropzoneHint")}</span>
-      </div>
     </div>
   );
 }

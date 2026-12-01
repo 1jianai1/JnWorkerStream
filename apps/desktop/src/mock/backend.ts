@@ -1,7 +1,12 @@
 import type { ApplyResult, Backend, ConfigIssue } from "../lib/backend";
 import type {
+  ActionKind,
   AppSettings,
   AppState,
+  ConsoleEvent,
+  ConsoleLine,
+  ConsoleStream,
+  ConsoleTab,
   DeepPartial,
   InjectMode,
   KeyConfig,
@@ -418,6 +423,170 @@ export class MockBackend implements Backend {
     });
     this.addLog("info", "key", "已确认键位映射（Mock）");
   };
+
+  // ---- 脚本控制台（Mock 演示，不需要 Rust） ----------------------
+
+  private readonly consoleListeners = new Set<(event: ConsoleEvent) => void>();
+  private readonly consoleTabMap = new Map<number, ConsoleTab>();
+  private readonly consoleLines = new Map<number, ConsoleLine[]>();
+  private readonly consoleTimers = new Map<number, number>();
+  private consoleRunId = 1;
+
+  consoleTabs = async (): Promise<ConsoleTab[]> =>
+    [...this.consoleTabMap.values()].sort((left, right) => left.slot - right.slot);
+
+  consoleRead = async (
+    slot: number,
+    fromSeq = 0,
+  ): Promise<{ tab: ConsoleTab; lines: ConsoleLine[]; lastSeq: number }> => {
+    const tab = this.consoleTabMap.get(slot);
+    if (!tab) throw new Error("E_NO_RUN: 无此会话");
+    return {
+      tab,
+      lines: (this.consoleLines.get(slot) ?? []).filter((line) => line.seq > fromSeq),
+      lastSeq: tab.lastSeq,
+    };
+  };
+
+  consoleRun = async (slot: number): Promise<{ runId: number }> => {
+    const existing = this.consoleTabMap.get(slot);
+    if (existing?.status === "running") throw new Error("E_BUSY: 该脚本正在运行");
+    const runId = this.consoleRunId++;
+    const tab: ConsoleTab = {
+      slot,
+      actionId: slot,
+      title: "mock-script.ps1",
+      shell: "powershell",
+      target: "C:\\demo\\mock-script.ps1",
+      status: "running",
+      runs: (existing?.runs ?? 0) + 1,
+      droppedLines: 0,
+      runId,
+      pid: 4242,
+      startedAtMs: Date.now(),
+      elapsedMs: 0,
+      lastSeq: existing?.lastSeq ?? 0,
+      eligible: true,
+    };
+    this.consoleTabMap.set(slot, tab);
+    this.consoleLines.set(slot, []);
+    this.emitConsole({
+      kind: "opened",
+      slot,
+      runId,
+      runNo: tab.runs,
+      actionId: slot,
+      title: tab.title,
+      shell: tab.shell,
+      target: tab.target,
+      pid: 4242,
+      atMs: tab.startedAtMs ?? Date.now(),
+    });
+    let count = 0;
+    const timer = window.setInterval(() => {
+      if (!this.consoleTabMap.has(slot)) {
+        window.clearInterval(timer);
+        this.consoleTimers.delete(slot);
+        return;
+      }
+      count += 1;
+      this.appendMockLine(slot, "stdout", `mock line ${count} · ${new Date().toLocaleTimeString()}`);
+      if (count >= 8) {
+        window.clearInterval(timer);
+        this.consoleTimers.delete(slot);
+        const current = this.consoleTabMap.get(slot);
+        if (!current) return;
+        this.consoleTabMap.set(slot, {
+          ...current,
+          status: "ok",
+          exitCode: 0,
+          elapsedMs: 960,
+          runId: undefined,
+        });
+        this.emitConsole({
+          kind: "closed",
+          slot,
+          runId,
+          status: "ok",
+          exitCode: 0,
+          elapsedMs: 960,
+          droppedLines: 0,
+        });
+      }
+    }, 120);
+    this.consoleTimers.set(slot, timer);
+    return { runId };
+  };
+
+  consoleInput = async (slot: number, text: string): Promise<void> => {
+    const tab = this.consoleTabMap.get(slot);
+    if (!tab || tab.status !== "running") throw new Error("E_NO_RUN: 进程已退出");
+    this.appendMockLine(slot, "system", `> ${text}`);
+    this.appendMockLine(slot, "stdout", `mock 收到输入：${text}`);
+  };
+
+  consoleKill = async (slot: number): Promise<void> => {
+    this.stopConsoleTimer(slot);
+    const tab = this.consoleTabMap.get(slot);
+    if (!tab || tab.status !== "running") return;
+    this.consoleTabMap.set(slot, { ...tab, status: "killed", runId: undefined });
+    this.emitConsole({
+      kind: "closed",
+      slot,
+      runId: tab.runId ?? 0,
+      status: "killed",
+      elapsedMs: 240,
+      droppedLines: tab.droppedLines,
+    });
+  };
+
+  consoleClear = async (slot: number): Promise<void> => {
+    this.consoleLines.set(slot, []);
+  };
+
+  consoleClose = async (slot: number): Promise<void> => {
+    this.stopConsoleTimer(slot);
+    this.consoleTabMap.delete(slot);
+    this.consoleLines.delete(slot);
+  };
+
+  consoleAttach = async (): Promise<void> => undefined;
+
+  consoleDetach = async (): Promise<void> => undefined;
+
+  subscribeConsole = (listener: (event: ConsoleEvent) => void): (() => void) => {
+    this.consoleListeners.add(listener);
+    return () => this.consoleListeners.delete(listener);
+  };
+
+  /** Mock：不弹系统对话框，直接给一个看起来合理的路径。 */
+  pickPath = async (mode: "file" | "folder", kind?: ActionKind): Promise<string | null> => {
+    if (mode === "folder") return "C:\\demo\\folder";
+    if (kind === "script") return "C:\\demo\\setup.ps1";
+    return "C:\\demo\\app.exe";
+  };
+
+  private emitConsole(event: ConsoleEvent): void {
+    for (const listener of this.consoleListeners) listener(event);
+  }
+
+  private stopConsoleTimer(slot: number): void {
+    const timer = this.consoleTimers.get(slot);
+    if (timer !== undefined) window.clearInterval(timer);
+    this.consoleTimers.delete(slot);
+  }
+
+  private appendMockLine(slot: number, stream: ConsoleStream, text: string): void {
+    const tab = this.consoleTabMap.get(slot);
+    if (!tab) return;
+    const line: ConsoleLine = { seq: tab.lastSeq + 1, stream, text };
+    this.consoleLines.set(slot, [...(this.consoleLines.get(slot) ?? []), line].slice(-2_000));
+    this.consoleTabMap.set(slot, { ...tab, lastSeq: line.seq });
+    this.emitConsole({
+      kind: "output",
+      chunks: [{ slot, runId: tab.runId ?? 0, stream, lines: [{ seq: line.seq, text }] }],
+    });
+  }
 
   private clearVoiceTimers(): void {
     if (this.voiceElapsedTimer !== undefined) window.clearInterval(this.voiceElapsedTimer);

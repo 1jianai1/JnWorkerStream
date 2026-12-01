@@ -34,7 +34,7 @@ export function emptyAction(): HostAction {
     target: "",
     args: "",
     shell: "powershell",
-    timeoutMs: 5000,
+    timeoutMs: 15000,
   };
 }
 
