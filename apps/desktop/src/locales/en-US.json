@@ -491,15 +491,16 @@
         "test": "Test",
         "apply": "Apply",
         "saving": "Writing…",
-        "offlineApply": "Save locally",
+        "offlineApply": "Connect to configure",
         "target": "Writes to: {target}",
-        "offline": "Device offline",
+        "offline": "Device offline; connect to configure",
         "dirty": "{count} unsaved",
         "clean": "Matches the saved configuration",
         "appliedAt": "Applied to device · {time}",
         "savedAt": "Saved locally · {time}",
         "pending": "{count} configuration(s) pending push",
-        "mtuLow": "MTU too small; local save only"
+        "mtuLow": "MTU too small; cannot configure",
+        "mtuLowApply": "Cannot configure"
       },
       "slotTag": "slot {slot}",
       "local": {
@@ -575,8 +576,27 @@
       "sub": {
         "passthrough": "Passthrough",
         "macro": "Macro · {count} steps",
+        "consumer": "Media",
         "action": "Host",
         "local": "Read-only"
+      },
+      "consumer": {
+        "play": "Play",
+        "pause": "Pause",
+        "record": "Record",
+        "fastForward": "Fast forward",
+        "rewind": "Rewind",
+        "nextTrack": "Next track",
+        "previousTrack": "Previous track",
+        "stop": "Stop",
+        "eject": "Eject",
+        "playPause": "Play/Pause",
+        "volume": "Volume",
+        "mute": "Mute",
+        "volumeUp": "Volume +",
+        "volumeDown": "Volume -",
+        "brightnessUp": "Brightness +",
+        "brightnessDown": "Brightness -"
       },
       "macroSteps": "Macro · {count} steps",
       "refMissing": "Missing action",

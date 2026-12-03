@@ -14,12 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kb_action::console::{FLUSH_INTERVAL, TabInfo, Take};
+use kb_action::console::{TabInfo, Take, FLUSH_INTERVAL};
 use kb_action::{ActionSpec, Dispatcher, RunStatus, SystemRunner};
 use kb_audio::VoiceSession;
-use kb_inject::{
-    InjectionActor, InjectionEvent, InjectionHandle, InjectionStatus,
-};
+use kb_inject::{InjectionActor, InjectionEvent, InjectionHandle, InjectionStatus};
 use kb_profile::ProfileStore;
 use kb_protocol::{
     FrameParser, MAX_PAYLOAD, TYPE_AUDIO_CTL, TYPE_AUDIO_DATA, TYPE_KB_CFG_RSP, TYPE_KB_EVENT,
@@ -33,11 +31,11 @@ use kb_voice::{
 };
 use serde::Serialize;
 
+pub mod adopt;
 pub mod devcfg;
 
-pub use devcfg::{
-    DevEvent, DeviceConfig, KeyConfigInput, KeysSnapshot, SlotSnapshot, StepInput,
-};
+pub use adopt::{AdoptReport, AdoptResult};
+pub use devcfg::{DevEvent, DeviceConfig, KeyConfigInput, KeysSnapshot, SlotSnapshot, StepInput};
 pub use kb_profile::{Profile, ProfileAction, ProfileKey, ProfileStep};
 
 /// 本地 profile：读写器 + 内存副本（点「应用」才落盘）。
@@ -146,11 +144,16 @@ pub enum CoreEvent {
     KeyEvent(KeyEventPayload),
     /// 设备配置镜像变化（拉取完成 / 下发校验通过 / 断链）。
     KeysState(KeysSnapshot),
+    /// 已把设备配置合并进本地 profile（连接后自动执行一次）。
+    ProfileUpdated(ProfileUpdatedPayload),
     /// 行为键触发的上位机动作（本期只记录，不执行）。
     KeyAction(KeyActionPayload),
     /// 脚本控制台（P2g，ADR-024）。
     Console(ConsoleEventPayload),
-    Error { revision: u64, message: String },
+    Error {
+        revision: u64,
+        message: String,
+    },
 }
 
 /// `key-event` 载荷（Tauri 事件名 `key-event`）。
@@ -177,6 +180,18 @@ pub struct KeyActionPayload {
     pub pressed: bool,
     pub executed: bool,
     pub note: String,
+}
+
+/// `profile-updated` 载荷（连接后自动从设备同步本地 profile）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProfileUpdatedPayload {
+    pub revision: u64,
+    pub cfg_seq: u32,
+    /// 绑定字段确实发生变化并写盘。
+    pub changed: bool,
+    pub updated_slots: Vec<u8>,
+    pub skipped_slots: Vec<u8>,
+    pub warnings: Vec<String>,
 }
 
 /// `console-event` 载荷：`kind` 区分 opened / output / closed / reset（ADR-024）。
@@ -271,6 +286,7 @@ impl CoreEvent {
             Self::VoiceResult(_) => "voice-result",
             Self::KeyEvent(_) => "key-event",
             Self::KeysState(_) => "keys-state",
+            Self::ProfileUpdated(_) => "profile-updated",
             Self::KeyAction(_) => "key-action",
             Self::Console(_) => "console-event",
             Self::Error { .. } => "app-error",
@@ -285,6 +301,7 @@ impl CoreEvent {
             Self::VoiceResult(value) => serde_json::to_value(value).ok(),
             Self::KeyEvent(value) => serde_json::to_value(value).ok(),
             Self::KeysState(value) => serde_json::to_value(value).ok(),
+            Self::ProfileUpdated(value) => serde_json::to_value(value).ok(),
             Self::KeyAction(value) => serde_json::to_value(value).ok(),
             Self::Console(value) => serde_json::to_value(value).ok(),
             Self::Error { revision, message } => {
@@ -559,8 +576,7 @@ impl<I: TextInjector> Core<I> {
             kind: "ble",
             ..LinkSnapshot::default()
         };
-        self.pending_dev_events
-            .extend(self.devcfg.on_link_down());
+        self.pending_dev_events.extend(self.devcfg.on_link_down());
         result
     }
 
@@ -838,7 +854,11 @@ impl<I: TextInjector> Core<I> {
         self.flush_console_output(&mut chunks, events);
     }
 
-    fn flush_console_output(&mut self, chunks: &mut Vec<ConsoleChunk>, events: &mut Vec<CoreEvent>) {
+    fn flush_console_output(
+        &mut self,
+        chunks: &mut Vec<ConsoleChunk>,
+        events: &mut Vec<CoreEvent>,
+    ) {
         if chunks.is_empty() {
             return;
         }
@@ -968,6 +988,9 @@ impl<I: TextInjector> Core<I> {
                         at_ms,
                     }));
                 }
+                DevEvent::PullComplete { cfg_seq, slots } => {
+                    events.extend(self.adopt_device_profile(cfg_seq, &slots));
+                }
                 DevEvent::State => {
                     let revision = self.bump();
                     let mut keys = self.devcfg.snapshot();
@@ -1040,6 +1063,68 @@ impl<I: TextInjector> Core<I> {
             }
         }
         events
+    }
+
+    /// 完整读回 20 槽后，把设备绑定合并进本地 profile 并原子落盘。
+    ///
+    /// 设备是绑定关系的权威；本地只保留设备没有的字段（名称、HOST 动作明细）。
+    fn adopt_device_profile(
+        &mut self,
+        cfg_seq: u32,
+        slots: &[Option<kb_devcfg::KeyCfg>],
+    ) -> Vec<CoreEvent> {
+        if slots.len() != kb_devcfg::SLOT_COUNT || slots.iter().any(Option::is_none) {
+            let revision = self.bump();
+            return vec![CoreEvent::Error {
+                revision,
+                message: format!(
+                    "设备配置未读全（{} 槽，期望 {}），本次不覆盖本地 profile",
+                    slots.iter().filter(|slot| slot.is_some()).count(),
+                    kb_devcfg::SLOT_COUNT
+                ),
+            }];
+        }
+
+        let Some(context) = self.profile.as_mut() else {
+            let revision = self.bump();
+            return vec![CoreEvent::Error {
+                revision,
+                message: "E_PROFILE_DISABLED: 本地 profile 未初始化，跳过设备配置同步".to_string(),
+            }];
+        };
+
+        let result = adopt::adopt_device_slots(&context.profile, slots, cfg_seq);
+        let report = result.report.clone();
+        let changed = result.changed;
+        let saved = if changed {
+            match context.store.save(&result.profile) {
+                Ok(()) => {
+                    context.profile = result.profile;
+                    Ok(())
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        } else {
+            Ok(())
+        };
+
+        if let Err(error) = saved {
+            let revision = self.bump();
+            return vec![CoreEvent::Error {
+                revision,
+                message: format!("设备配置已读取，但本地 profile 保存失败：{error}"),
+            }];
+        }
+
+        let revision = self.bump();
+        vec![CoreEvent::ProfileUpdated(ProfileUpdatedPayload {
+            revision,
+            cfg_seq: report.cfg_seq,
+            changed,
+            updated_slots: report.updated,
+            skipped_slots: report.skipped,
+            warnings: report.warnings,
+        })]
     }
 
     /// 处理一段原始字节（`poll()` 与测试共用）。
@@ -1167,7 +1252,11 @@ impl<I: TextInjector> Core<I> {
         );
         self.last_text = Some(text.clone());
 
-        match self.injection.as_ref().map(|handle| handle.final_text(session, &text)) {
+        match self
+            .injection
+            .as_ref()
+            .map(|handle| handle.final_text(session, &text))
+        {
             Some(Err(error)) => {
                 self.failures += 1;
                 self.pending.remove(&session);
@@ -1550,11 +1639,7 @@ mod action_dispatch_tests {
             .unwrap()
             .as_nanos();
         let script = std::env::temp_dir().join(format!("jnws-readhost-{nanos}.ps1"));
-        std::fs::write(
-            &script,
-            "$x = Read-Host\r\nWrite-Output ('GOT:' + $x)\r\n",
-        )
-        .unwrap();
+        std::fs::write(&script, "$x = Read-Host\r\nWrite-Output ('GOT:' + $x)\r\n").unwrap();
 
         let (mut core, _) = core_with_profile("console-input");
         core.profile_put_key(
@@ -1655,6 +1740,49 @@ mod action_dispatch_tests {
         let result = result.expect("动作结果超时");
         assert!(result.ok);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pull_complete_adopts_device_config_and_saves_profile() {
+        let (mut core, _) = core_with_profile("adopt");
+        let path = core
+            .profile
+            .as_ref()
+            .expect("profile")
+            .store
+            .path()
+            .to_path_buf();
+
+        let mut slots = vec![Some(kb_devcfg::KeyCfg::none()); kb_devcfg::SLOT_COUNT];
+        slots[0] = Some(
+            kb_devcfg::KeyCfg::hid(vec![kb_devcfg::HidStep::keyboard(0, 0, &[0x1F]).unwrap()])
+                .unwrap(),
+        );
+        slots[6] = Some(kb_devcfg::KeyCfg::behavior(kb_devcfg::TRIG_PRESS, 6));
+
+        let events = core.emit_dev_events(vec![DevEvent::PullComplete { cfg_seq: 77, slots }]);
+
+        let updated = events
+            .iter()
+            .find_map(|event| match event {
+                CoreEvent::ProfileUpdated(payload) => Some(payload),
+                _ => None,
+            })
+            .expect("应产生 profile-updated");
+        assert!(updated.changed);
+        assert_eq!(updated.cfg_seq, 77);
+        assert_eq!(updated.updated_slots.len(), kb_devcfg::SLOT_COUNT);
+        assert!(updated.skipped_slots.is_empty());
+
+        let profile = core.profile_snapshot().unwrap();
+        assert_eq!(profile.last_synced_cfg_seq, Some(77));
+        let passthrough = profile.keys.get(&0).expect("slot 0");
+        assert_eq!(passthrough.route, "devicePassthrough");
+        assert_eq!(passthrough.usage, "0x1F");
+        let host = profile.keys.get(&6).expect("slot 6");
+        assert_eq!(host.route, "host");
+        assert_eq!(host.action.target, "fake.exe", "匹配的 action 明细必须保留");
+        assert!(path.exists(), "adoption 后应写盘：{}", path.display());
     }
 
     #[test]

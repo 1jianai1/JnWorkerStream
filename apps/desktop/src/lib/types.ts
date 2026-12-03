@@ -167,6 +167,8 @@ export interface KeyConfig {
   captureLabel?: string;
   macro: MacroStep[];
   action: HostAction;
+  /** 设备上的 action_id；缺省表示沿用历史约定 `action_id = slot`。 */
+  actionId?: number;
   trigger: KeyTrigger;
 }
 
@@ -276,6 +278,18 @@ export interface ProfileDto {
   layout: Record<string, number>;
   /** `slot -> config`。 */
   keys: Record<string, KeyConfig>;
+  /** 上次从设备同步（或成功下发）时的 `INFO.cfg_seq`。 */
+  lastSyncedCfgSeq?: number;
+}
+
+/** `profile-updated` 事件：连接后自动把设备配置合并进本地 profile。 */
+export interface ProfileUpdatedDto {
+  revision: number;
+  cfg_seq: number;
+  changed: boolean;
+  updated_slots: number[];
+  skipped_slots: number[];
+  warnings: string[];
 }
 
 /** `key-event` 的前端视图（只保留舞台实时高亮需要的字段）。 */

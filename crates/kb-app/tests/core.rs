@@ -222,6 +222,8 @@ fn event_names_match_tauri_contract() {
         "link-state",
         "frame-batch",
         "voice-result",
+        "keys-state",
+        "profile-updated",
         "app-error",
     ];
     for name in names {

@@ -1,4 +1,5 @@
 import { useI18n } from "../../../lib/i18n";
+import { macroStepLabel } from "../../../lib/key-labels";
 import { macroDuration, macroStepCount } from "../../../lib/keypad";
 import type { MacroStep } from "../../../lib/types";
 import { Button, IconButton } from "../../../components/primitives";
@@ -55,7 +56,7 @@ export function MacroEditor({
                     title={t("keys.panel.macro.captureHint")}
                   >
                     <Icon name="keyboard" size={14} />
-                    <span>{step.keys || t("keys.panel.macro.pressKey")}</span>
+                    <span>{macroStepLabel(step, t) || t("keys.panel.macro.pressKey")}</span>
                   </button>
                   <select
                     className="select select--compact"
@@ -131,7 +132,7 @@ export function MacroEditor({
                 style={{ flexGrow: Math.max(1, step.kind === "delay" ? step.delayMs : 20 + step.delayMs) }}
                 title={step.kind === "delay"
                   ? t("keys.panel.macro.delayStep", { ms: step.delayMs })
-                  : t("keys.panel.macro.keysStep", { keys: step.keys, hold: 20 })}
+                  : t("keys.panel.macro.keysStep", { keys: macroStepLabel(step, t), hold: 20 })}
               />
             ))}
           </div>

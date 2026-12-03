@@ -1,4 +1,5 @@
 import type { DeviceSlot, HostAction, KeyConfig, KeyRoute, KeyTrigger, MacroStep } from "./types";
+import { configKeyLabel, macroStepLabel } from "./key-labels";
 
 export type KeyApplyTarget = "device" | "host" | "both";
 export type KeyCategory = "none" | "passthrough" | "macro" | "action" | "local" | "unknown";
@@ -125,7 +126,9 @@ export function deviceMatchesConfig(
 ): boolean {
   if (!device?.present || !config) return false;
   if (config.route === "none") return device.mode === 0;
-  if (config.route === "host") return device.mode === 2 && device.action_id === slot;
+  if (config.route === "host") {
+    return device.mode === 2 && device.action_id === (config.actionId ?? slot);
+  }
   const expected = config.route === "devicePassthrough" ? 1 : macroStepCount(config.macro);
   return device.mode === 1 && device.step_count === expected;
 }
@@ -163,7 +166,7 @@ function actionLabel(action: HostAction): string {
 }
 
 function passthroughLabel(config: KeyConfig): string {
-  return config.captureLabel?.trim() || config.usage.trim() || "";
+  return configKeyLabel(config);
 }
 
 export interface DisplayInput {
@@ -235,10 +238,13 @@ export function deriveKeyDisplay(input: DisplayInput, t: Translate): KeyDisplay 
       break;
     case "macro": {
       const onlyStep = active?.macro.length === 1 ? active.macro[0] : undefined;
+      const consumer = onlyStep?.kind === "keys" && onlyStep.report === "consumer";
       label = (active?.name ?? "").trim()
-        || onlyStep?.keys?.trim()
+        || (onlyStep ? macroStepLabel(onlyStep, t) : "")
         || t("keys.display.macroSteps", { count: stepCount });
-      sublabel = t("keys.display.sub.macro", { count: stepCount });
+      sublabel = consumer
+        ? t("keys.display.sub.consumer")
+        : t("keys.display.sub.macro", { count: stepCount });
       break;
     }
     case "passthrough":

@@ -82,7 +82,43 @@ describe("keypad model", () => {
     expect(deviceMatchesConfig(slot({ mode: 1, step_count: 1 }), config({ route: "devicePassthrough", usage: "0x06" }), 0)).toBe(true);
     expect(deviceMatchesConfig(slot({ mode: 1, step_count: 2 }), config({ route: "deviceMacro", macro: [keysStep("a", "A"), keysStep("b", "B")] }), 0)).toBe(true);
     expect(deviceMatchesConfig(slot({ mode: 2, action_id: 3 }), config({ route: "host" }), 3)).toBe(true);
+    expect(deviceMatchesConfig(slot({ mode: 2, action_id: 3 }), config({ route: "host", actionId: 3 }), 13)).toBe(true);
+    expect(deviceMatchesConfig(slot({ mode: 2, action_id: 3 }), config({ route: "host", actionId: 4 }), 13)).toBe(false);
     expect(deviceMatchesConfig(slot({ mode: 1, step_count: 3 }), config({ route: "devicePassthrough", usage: "0x06" }), 0)).toBe(false);
+  });
+
+  it("translates HID usages into readable key labels", () => {
+    const plus = config({ route: "devicePassthrough", usage: "0x57", captureLabel: "0x57" });
+    expect(deriveKeyDisplay(
+      { keyId: 7, slot: 14, device: slot({ slot: 14, mode: 1, step_count: 1 }), saved: plus, draft: plus, online: true, calibrated: true, view: "draft" },
+      t,
+    ).label).toBe("+");
+
+    const digit = config({ route: "devicePassthrough", usage: "0x59", modifier: "none" });
+    expect(deriveKeyDisplay(
+      { keyId: 11, slot: 12, device: slot({ slot: 12, mode: 1, step_count: 1 }), saved: digit, draft: digit, online: true, calibrated: true, view: "draft" },
+      t,
+    ).label).toBe("1");
+
+    const macro = config({
+      route: "deviceMacro",
+      macro: [{ id: "s1", kind: "keys", keys: "Ctrl+0x06", usage: 0x06, modifier: 0x01, delayMs: 0, report: "keyboard" }],
+    });
+    expect(deriveKeyDisplay(
+      { keyId: 0, slot: 6, device: slot({ slot: 6, mode: 1, step_count: 1 }), saved: macro, draft: macro, online: true, calibrated: true, view: "draft" },
+      t,
+    ).label).toBe("Ctrl+C");
+
+    const volume = config({
+      route: "deviceMacro",
+      macro: [{ id: "s1", kind: "keys", keys: "", consumerUsage: 0xe9, delayMs: 0, report: "consumer" }],
+    });
+    const display = deriveKeyDisplay(
+      { keyId: 18, slot: 18, device: slot({ slot: 18, mode: 1, step_count: 1 }), saved: volume, draft: volume, online: true, calibrated: true, view: "draft" },
+      t,
+    );
+    expect(display.label).toBe("keys.display.consumer.volumeUp");
+    expect(display.sublabel).toBe("keys.display.sub.consumer");
   });
 
   it("renders configured labels and dirty badges", () => {

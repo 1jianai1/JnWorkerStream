@@ -118,6 +118,8 @@ pub struct ProfileKey {
     #[serde(rename = "macro")]
     pub macro_steps: Vec<ProfileStep>,
     pub action: ProfileAction,
+    /// 设备上的 `action_id`；`None` 表示沿用历史约定 `action_id = slot`。
+    pub action_id: Option<u8>,
     /// `press` | `pressRelease`
     pub trigger: String,
 }
@@ -132,6 +134,7 @@ impl Default for ProfileKey {
             capture_label: None,
             macro_steps: Vec::new(),
             action: ProfileAction::default(),
+            action_id: None,
             trigger: "press".to_string(),
         }
     }
@@ -151,6 +154,8 @@ pub struct Profile {
     pub layout: BTreeMap<u8, u8>,
     /// `slot -> 配置`。
     pub keys: BTreeMap<u8, ProfileKey>,
+    /// 上次从设备同步（或成功下发）时的 `INFO.cfg_seq`；用于判断配置是否被别处改过。
+    pub last_synced_cfg_seq: Option<u32>,
 }
 
 impl Default for Profile {
@@ -164,6 +169,7 @@ impl Default for Profile {
             calibrated: true,
             layout: BTreeMap::new(),
             keys: BTreeMap::new(),
+            last_synced_cfg_seq: None,
         }
     }
 }
@@ -427,6 +433,29 @@ mod tests {
         store.save(&loaded.profile).unwrap();
         assert!(!store.path().with_extension("json.tmp").exists());
         assert!(store.path().with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn sync_metadata_and_action_id_roundtrip() {
+        let dir = temp_dir("sync-meta");
+        let store = ProfileStore::new(dir.join("default.json"));
+        let mut profile = Profile::default();
+        profile.last_synced_cfg_seq = Some(77);
+        profile
+            .put_key(
+                13,
+                ProfileKey {
+                    route: "host".to_string(),
+                    action_id: Some(9),
+                    ..ProfileKey::default()
+                },
+            )
+            .unwrap();
+        store.save(&profile).unwrap();
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.profile.last_synced_cfg_seq, Some(77));
+        assert_eq!(loaded.profile.keys.get(&13).unwrap().action_id, Some(9));
     }
 
     #[test]

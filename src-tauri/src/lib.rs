@@ -373,17 +373,30 @@ fn profile_get(state: tauri::State<'_, AppState>) -> Result<Profile, CommandErro
 }
 
 /// `profile.put_key`：保存一个槽位到本地 profile（点「应用」时调用）。
+///
+/// 离线/MTU 不足时不允许写本地：本地 profile 只接受“已经能下发”的修改，
+/// 避免下次连接被设备配置自动覆盖，造成看似保存成功。
 #[tauri::command]
 fn profile_put_key(
     slot: u8,
     key: ProfileKey,
     state: tauri::State<'_, AppState>,
 ) -> Result<Profile, CommandError> {
-    state
-        .core
-        .lock()
-        .map_err(|_| CommandError::lock())?
-        .profile_put_key(slot, key)
+    let mut core = state.core.lock().map_err(|_| CommandError::lock())?;
+    let keys = core.keys_snapshot();
+    if !keys.online {
+        return Err(CommandError::new(
+            "E_OFFLINE",
+            "设备未连接，连接后才能配置",
+        ));
+    }
+    if !keys.mtu_ok {
+        return Err(CommandError::new(
+            "E_MTU_TOO_SMALL",
+            "当前 MTU 不足，无法写设备配置",
+        ));
+    }
+    core.profile_put_key(slot, key)
         .map_err(|message| CommandError::new("E_PROFILE", message))
 }
 

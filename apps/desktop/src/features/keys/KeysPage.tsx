@@ -57,6 +57,7 @@ export function KeysPage() {
   const { push } = useToast();
   const saved = state.keys.configs;
   const [drafts, setDrafts] = useState<KeyConfig[]>(() => saved.map((config) => clone(config)));
+  const savedRef = useRef(saved);
   const [selected, setSelected] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [captureTarget, setCaptureTarget] = useState<CaptureTarget | null>(null);
@@ -78,9 +79,15 @@ export function KeysPage() {
     label: t("layout.resizeKeyPanel"),
   });
 
-  // profile 异步加载后把草稿对齐到已保存配置；只在基线引用变化时触发。
+  // profile 异步加载/设备同步后把草稿对齐到已保存配置。
+  // 正在编辑但尚未应用（脏）的槽保持草稿，避免自动同步把用户输入冲掉。
   useEffect(() => {
-    setDrafts(saved.map((config) => clone(config)));
+    setDrafts((current) => saved.map((config, index) => {
+      const previous = savedRef.current[index];
+      const dirty = JSON.stringify(current[index]) !== JSON.stringify(previous);
+      return dirty ? current[index]! : clone(config);
+    }));
+    savedRef.current = saved;
   }, [saved]);
 
   useEffect(() => {

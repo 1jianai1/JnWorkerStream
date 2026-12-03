@@ -151,6 +151,13 @@ pub enum DevEvent {
         action_id: u8,
         pressed: bool,
     },
+    /// 20 个槽位全部读完；上层可据此把设备配置镜像到本地 profile。
+    ///
+    /// 每次完整拉取只发一次（`pull_announced` 去重）；部分槽失败不会产生该事件。
+    PullComplete {
+        cfg_seq: u32,
+        slots: Vec<Option<KeyCfg>>,
+    },
 }
 
 /// 一次 `tick()` 的产出。
@@ -203,6 +210,8 @@ pub struct DeviceConfig {
     ack_auto: bool,
     paused: bool,
     pulling: bool,
+    /// 本次完整拉取是否已经发过 [`DevEvent::PullComplete`]。
+    pull_announced: bool,
 }
 
 impl Default for DeviceConfig {
@@ -229,6 +238,7 @@ impl DeviceConfig {
             ack_auto: true,
             paused: false,
             pulling: false,
+            pull_announced: false,
         }
     }
 
@@ -258,6 +268,7 @@ impl DeviceConfig {
         self.pulled = 0;
         self.apply = None;
         self.pulling = false;
+        self.pull_announced = false;
         self.last_error = None;
 
         if mtu < MTU_MIN_CONFIG {
@@ -496,6 +507,13 @@ impl DeviceConfig {
                 self.pulled = self.pulled.saturating_add(1);
                 if self.pulled >= SLOT_COUNT {
                     self.pulled = SLOT_COUNT;
+                    if !self.pull_announced {
+                        self.pull_announced = true;
+                        events.push(DevEvent::PullComplete {
+                            cfg_seq: self.cfg_seq,
+                            slots: self.slots.clone(),
+                        });
+                    }
                     events.push(DevEvent::State);
                 }
             }
@@ -549,6 +567,7 @@ impl DeviceConfig {
 
     fn start_pull_slots(&mut self) {
         self.pulled = 0;
+        self.pull_announced = false;
         for slot in 0..SLOT_COUNT {
             if let Ok(seq) = self.session.enqueue(Request::get(slot as u8)) {
                 self.roles.insert(seq, Role::Get(slot as u8));
@@ -808,6 +827,20 @@ mod tests {
         assert_eq!(snapshot.slots[0].mode, kb_devcfg::MODE_HID);
         assert_eq!(snapshot.slots[0].step_count, 1);
         assert_eq!(snapshot.pending, 0);
+
+        let completions: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                DevEvent::PullComplete { cfg_seq, slots } => Some((*cfg_seq, slots)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completions.len(), 1, "完整拉取只应发一次 PullComplete");
+        let (cfg_seq, slots) = completions[0];
+        assert_eq!(cfg_seq, 42);
+        assert_eq!(slots.len(), SLOT_COUNT);
+        assert!(slots.iter().all(Option::is_some));
+        assert_eq!(slots[0].expect("slot 0").mode, kb_devcfg::MODE_HID);
     }
 
     #[test]

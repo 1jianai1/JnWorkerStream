@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../../../lib/i18n";
+import { configKeyLabel } from "../../../lib/key-labels";
 import type { DeviceSlot, KeyConfig, KeyRoute, KeyTrigger } from "../../../lib/types";
 import { deviceMatchesConfig, isConfigured, validateKeyConfig } from "../../../lib/keypad";
 import { triggerAvailable } from "../../../lib/status";
@@ -44,7 +45,7 @@ export function KeyPanel({
   config: KeyConfig;
   saved: KeyConfig;
   online: boolean;
-  /** 链路在线且 MTU 足够（不足时只能保存本机）。 */
+  /** 链路在线且 MTU 足够；不足时禁止应用（不写本地 profile）。 */
   writable: boolean;
   pendingPush: number;
   saving: boolean;
@@ -210,7 +211,7 @@ export function KeyPanel({
                       <button type="button" className="key-binding" onClick={onCapture}>
                         <span className="key-binding__icon"><Icon name="keyboard" size={16} /></span>
                         <span className="key-binding__value">
-                          {config.captureLabel || config.usage || t("keys.panel.passthrough.pressKey")}
+                          {configKeyLabel(config) || t("keys.panel.passthrough.pressKey")}
                         </span>
                         <span className="key-binding__action">{t("keys.panel.passthrough.capture")}</span>
                       </button>
@@ -308,11 +309,15 @@ export function KeyPanel({
             variant={writable ? "primary" : "secondary"}
             icon="check"
             loading={saving}
-            disabled={!validation.ok || saving || locked}
+            disabled={!validation.ok || saving || locked || !writable}
             onClick={onApply}
             data-testid="key-apply"
           >
-            {writable ? t("keys.panel.footer.apply") : t("keys.panel.footer.offlineApply")}
+            {writable
+              ? t("keys.panel.footer.apply")
+              : online
+                ? t("keys.panel.footer.mtuLowApply")
+                : t("keys.panel.footer.offlineApply")}
           </Button>
         </div>
       </footer>

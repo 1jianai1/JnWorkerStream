@@ -22,6 +22,7 @@ import type {
   LogEntry,
   LogLevel,
   ProfileDto,
+  ProfileUpdatedDto,
   VoicePhase,
 } from "./types";
 import { emptyKeyConfig } from "./keypad";
@@ -249,6 +250,7 @@ export class TauriBackend implements Backend {
       listen<VoiceResultEvent>("voice-result", (event) => this.onVoiceResult(event.payload)),
       listen<AppErrorEvent>("app-error", (event) => this.onAppError(event.payload)),
       listen<DeviceKeysState>("keys-state", (event) => this.onKeysState(event.payload)),
+      listen<ProfileUpdatedDto>("profile-updated", (event) => this.onProfileUpdated(event.payload)),
       listen<KeyEventDto>("key-event", (event) => this.onKeyEvent(event.payload)),
       listen<KeyActionDto>("key-action", (event) => this.onKeyAction(event.payload)),
       listen<ConsoleEventDto>("console-event", (event) => this.onConsoleEvent(event.payload)),
@@ -531,6 +533,26 @@ export class TauriBackend implements Backend {
     }
   }
 
+  /**
+   * 连接成功后 Rust 已把设备配置合并进本地 profile；这里重新读一次并刷新界面。
+   * 不直接改 `configs`，避免与 `profile_get` 的字段归一化逻辑出现两套。
+   */
+  private onProfileUpdated(payload: ProfileUpdatedDto): void {
+    const updated = payload.updated_slots.length;
+    const skipped = payload.skipped_slots.length;
+    this.addLog(
+      "info",
+      "key",
+      payload.changed
+        ? `已从设备读取并更新本地 profile：${updated} 槽更新${skipped ? `，${skipped} 槽跳过` : ""}（cfg_seq=${payload.cfg_seq}）`
+        : `设备配置与本地 profile 一致（cfg_seq=${payload.cfg_seq}）`,
+    );
+    for (const warning of payload.warnings) {
+      this.addLog("warn", "key", `设备配置同步：${warning}`);
+    }
+    void this.loadProfile();
+  }
+
   private onKeyEvent(payload: KeyEventDto): void {
     const action = payload.pressed ? "按下" : "松开";
     const flags = `${payload.synthetic ? " 合成" : ""}${payload.duplicate ? " 重发" : ""}`;
@@ -753,9 +775,24 @@ export class TauriBackend implements Backend {
 
   applyKey = async (slot: number, keyId: number, config: KeyConfig): Promise<ApplyResult> => {
     const target: ApplyResult["target"] = config.route === "host" ? "host" : "both";
+    const device = this.state.keys.device;
+    const canPush = this.state.keys.device_online && (device?.mtu_ok ?? false);
+    if (!canPush) {
+      const detail = this.state.keys.device_online
+        ? "E_MTU_TOO_SMALL: 当前 MTU 不足，无法写设备配置"
+        : "E_OFFLINE: 设备未连接，连接后才能配置";
+      this.addLog("warn", "key", `K${keyId}（slot ${slot}）未保存：${detail}`);
+      return {
+        target,
+        applied: false,
+        pending: this.state.keys.pending_push,
+        error: detail,
+      };
+    }
+
+    // 只有设备在线且 MTU 足够才写本地；写盘成功后才下发。
     let profile: ProfileDto;
     try {
-      // 用户约定：点「应用」才写本地 profile；写盘成功后才动设备。
       profile = await invoke<ProfileDto>("profile_put_key", { slot, key: config });
     } catch (error) {
       const detail = commandError(error);
@@ -777,14 +814,6 @@ export class TauriBackend implements Backend {
       },
     });
     this.addLog("info", "key", `已保存到本地 profile：K${keyId}（slot ${slot}）`);
-
-    const device = this.state.keys.device;
-    const canPush = this.state.keys.device_online && (device?.mtu_ok ?? true);
-    if (!canPush) {
-      const pending = this.state.keys.pending_push + 1;
-      this.commit({ keys: { ...this.state.keys, pending_push: pending } });
-      return { target, applied: false, queued: false, pending };
-    }
 
     try {
       await invoke("keys_apply", { slot, config: toDeviceInput(slot, config) });
@@ -1023,7 +1052,7 @@ function parseNumber(value: string | undefined): number | undefined {
  * UI `KeyConfig` → 下发 DTO（`kb-app` 的 `KeyConfigInput`）。
  *
  * 固件固定每步保持 20 ms；`delay` 步并入下一步的 `delay_ms`。
- * `action_id` 当前约定等于 slot（固件只存编号，UI 不做独立注册表）。
+ * `action_id` 优先用 profile 里从设备读到的值，旧 profile 缺省时沿用 `slot`。
  */
 function toDeviceInput(slot: number, config: KeyConfig): Record<string, unknown> {
   const route = config.route === "devicePassthrough"
@@ -1063,7 +1092,7 @@ function toDeviceInput(slot: number, config: KeyConfig): Record<string, unknown>
     usage: parseNumber(config.usage),
     modifier: parseNumber(config.modifier) ?? 0,
     steps,
-    action_id: slot,
+    action_id: config.actionId ?? slot,
     trigger_release: config.trigger === "pressRelease",
   };
 }

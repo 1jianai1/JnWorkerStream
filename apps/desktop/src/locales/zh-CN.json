@@ -491,15 +491,16 @@
         "test": "测试",
         "apply": "应用",
         "saving": "正在写入…",
-        "offlineApply": "仅保存本机",
+        "offlineApply": "连接后可配置",
         "target": "将写入：{target}",
-        "offline": "设备离线",
+        "offline": "设备离线，连接后才能配置",
         "dirty": "{count} 项未保存",
         "clean": "与已保存配置一致",
         "appliedAt": "设备已生效 · {time}",
         "savedAt": "本机已保存 · {time}",
         "pending": "有 {count} 项配置待下发",
-        "mtuLow": "MTU 不足，仅保存本机"
+        "mtuLow": "MTU 不足，无法配置",
+        "mtuLowApply": "无法配置"
       },
       "slotTag": "slot {slot}",
       "local": {
@@ -575,8 +576,27 @@
       "sub": {
         "passthrough": "直通",
         "macro": "宏 · {count} 步",
+        "consumer": "多媒体",
         "action": "上位机",
         "local": "只读"
+      },
+      "consumer": {
+        "play": "播放",
+        "pause": "暂停",
+        "record": "录音",
+        "fastForward": "快进",
+        "rewind": "快退",
+        "nextTrack": "下一曲",
+        "previousTrack": "上一曲",
+        "stop": "停止",
+        "eject": "弹出",
+        "playPause": "播放/暂停",
+        "volume": "音量",
+        "mute": "静音",
+        "volumeUp": "音量 +",
+        "volumeDown": "音量 -",
+        "brightnessUp": "亮度 +",
+        "brightnessDown": "亮度 -"
       },
       "macroSteps": "宏 · {count} 步",
       "refMissing": "引用缺失",
