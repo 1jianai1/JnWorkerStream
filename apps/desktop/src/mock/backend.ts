@@ -574,6 +574,14 @@ export class MockBackend implements Backend {
     return { path, isDir, ext };
   };
 
+  appIntegrity = async (): Promise<{ level: number | null; label: string; elevated: boolean }> => ({
+    level: 0x2000,
+    label: "Medium",
+    elevated: false,
+  });
+
+  clipboardFilePath = async (): Promise<string | null> => "C:\\demo\\setup.ps1";
+
   private emitConsole(event: ConsoleEvent): void {
     for (const listener of this.consoleListeners) listener(event);
   }

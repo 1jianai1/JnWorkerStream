@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useI18n } from "../../../lib/i18n";
 import { backend } from "../../../lib/ipc";
@@ -21,11 +21,58 @@ export function ActionForm({
   const { t } = useI18n();
   const [errorText, setErrorText] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [elevated, setElevated] = useState(false);
   const formRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef(action);
   const changeRef = useRef(onChange);
   actionRef.current = action;
   changeRef.current = onChange;
+
+  useEffect(() => {
+    backend
+      .appIntegrity()
+      .then((info) => setElevated(info.elevated))
+      .catch(() => undefined);
+  }, []);
+
+  const applyPath = useCallback(async (path: string) => {
+    const current = actionRef.current;
+    const apply = changeRef.current;
+    try {
+      const info = await backend.pathInfo(path);
+      const decision = decideDroppedFile(current, info);
+      if (decision.error === "folder") {
+        setErrorText(t("keys.panel.action.dropFolder"));
+        return;
+      }
+      setErrorText(null);
+      apply(decision.action);
+    } catch (error) {
+      setErrorText(
+        t("keys.panel.action.dropFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  }, [t]);
+
+  const pastePath = async () => {
+    setErrorText(null);
+    try {
+      const path = await backend.clipboardFilePath();
+      if (!path) {
+        setErrorText(t("keys.panel.action.clipboardEmpty"));
+        return;
+      }
+      await applyPath(path);
+    } catch (error) {
+      setErrorText(
+        t("keys.panel.action.dropFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  };
 
   const targetMissing = action.target.trim() === "";
   const needsTarget = action.kind !== "script" || action.target.trim() === "";
@@ -75,24 +122,7 @@ export function ActionForm({
         if (!inside(payload.position)) return;
         const first = payload.paths[0];
         if (!first) return;
-        const current = actionRef.current;
-        const apply = changeRef.current;
-        try {
-          const info = await backend.pathInfo(first);
-          const decision = decideDroppedFile(current, info);
-          if (decision.error === "folder") {
-            setErrorText(t("keys.panel.action.dropFolder"));
-            return;
-          }
-          setErrorText(null);
-          apply(decision.action);
-        } catch (error) {
-          setErrorText(
-            t("keys.panel.action.dropFailed", {
-              reason: error instanceof Error ? error.message : String(error),
-            }),
-          );
-        }
+        await applyPath(first);
       })
       .then((fn) => {
         if (disposed) fn();
@@ -104,7 +134,7 @@ export function ActionForm({
       disposed = true;
       unlisten?.();
     };
-  }, [t]);
+  }, [t, applyPath]);
 
   return (
     <div className="action-form" ref={formRef}>
@@ -209,7 +239,16 @@ export function ActionForm({
       <div className={`dropzone${dragOver ? " is-dragging" : ""}`}>
         <Icon name="file" size={20} />
         <span>{t("keys.panel.action.dropzone")}</span>
-        <span className="field__hint">{t("keys.panel.action.dropzoneHint")}</span>
+        <span className="field__hint">
+          {elevated
+            ? t("keys.panel.action.dropElevated")
+            : t("keys.panel.action.dropzoneHint")}
+        </span>
+        {elevated ? (
+          <Button variant="secondary" size="sm" icon="copy" onClick={() => void pastePath()}>
+            {t("keys.panel.action.pastePath")}
+          </Button>
+        ) : null}
         {errorText ? <span className="field__error" role="alert">{errorText}</span> : null}
       </div>
     </div>

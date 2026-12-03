@@ -874,6 +874,12 @@ export class TauriBackend implements Backend {
     return { path: dto.path, isDir: dto.is_dir, ext: dto.ext };
   };
 
+  appIntegrity = async (): Promise<{ level: number | null; label: string; elevated: boolean }> =>
+    invoke<{ level: number | null; label: string; elevated: boolean }>("app_integrity");
+
+  clipboardFilePath = async (): Promise<string | null> =>
+    invoke<string | null>("clipboard_file_path");
+
   private onConsoleEvent(payload: ConsoleEventDto): void {
     const event = toConsoleEvent(payload);
     if (!event) return;

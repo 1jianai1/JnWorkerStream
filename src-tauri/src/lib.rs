@@ -558,6 +558,38 @@ fn path_info(path: String) -> Result<PathInfo, CommandError> {
     })
 }
 
+/// `app_integrity`：当前进程完整性级别（High 时 Windows 会禁止从资源管理器拖入）。
+#[derive(Debug, serde::Serialize)]
+struct IntegrityInfo {
+    level: Option<u32>,
+    label: String,
+    elevated: bool,
+}
+
+#[tauri::command]
+fn app_integrity() -> IntegrityInfo {
+    let level = kb_inject::current_integrity();
+    IntegrityInfo {
+        level,
+        label: kb_inject::integrity_label(level).to_string(),
+        elevated: level.map(|value| value >= 0x3000).unwrap_or(false),
+    }
+}
+
+/// `clipboard_file_path`：读剪贴板里的第一个文件路径（管理员模式下的拖入替代方案）。
+#[tauri::command]
+fn clipboard_file_path() -> Result<Option<String>, CommandError> {
+    #[cfg(windows)]
+    {
+        dialogs::clipboard_file_path()
+            .map_err(|message| CommandError::new("E_CLIPBOARD", message))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
 /// 10 ms 轮询核心，把事件按冻结名字 emit 给前端。
 fn spawn_poller(app: tauri::AppHandle) {
     std::thread::Builder::new()
@@ -636,6 +668,8 @@ pub fn run() {
             console_detach,
             pick_path,
             path_info,
+            app_integrity,
+            clipboard_file_path,
         ])
         .setup(|app| {
             #[cfg(windows)]

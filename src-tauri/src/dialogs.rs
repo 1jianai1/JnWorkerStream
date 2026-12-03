@@ -57,6 +57,15 @@ extern "system" {
 extern "system" {
     fn SHBrowseForFolderW(info: *mut BrowseInfoW) -> *mut c_void;
     fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
+    fn DragQueryFileW(drop: *mut c_void, index: u32, file: *mut u16, length: u32) -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn OpenClipboard(owner: *mut c_void) -> i32;
+    fn CloseClipboard() -> i32;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
+    fn GetClipboardData(format: u32) -> *mut c_void;
 }
 
 #[link(name = "ole32")]
@@ -184,4 +193,48 @@ pub fn pick_folder(owner: isize) -> Result<Option<String>, String> {
     }
     let end = path.iter().position(|ch| *ch == 0).unwrap_or(path.len());
     Ok(Some(String::from_utf16_lossy(&path[..end])))
+}
+
+/// 读剪贴板里的第一个文件路径（资源管理器 `Ctrl+C` 后可用）。
+///
+/// 管理员运行的上位机无法接收来自普通资源管理器的拖放（UIPI），这是替代入口。
+pub fn clipboard_file_path() -> Result<Option<String>, String> {
+    const CF_HDROP: u32 = 15;
+
+    let mut opened = false;
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if !opened {
+        return Err("无法打开剪贴板".to_string());
+    }
+
+    let result = (|| {
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+            return Ok(None);
+        }
+        let handle = unsafe { GetClipboardData(CF_HDROP) };
+        if handle.is_null() {
+            return Ok(None);
+        }
+        let needed = unsafe { DragQueryFileW(handle, 0, ptr::null_mut(), 0) };
+        if needed == 0 {
+            return Ok(None);
+        }
+        let mut buffer = vec![0u16; needed as usize + 1];
+        let written = unsafe {
+            DragQueryFileW(handle, 0, buffer.as_mut_ptr(), buffer.len() as u32)
+        };
+        if written == 0 {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf16_lossy(&buffer[..written as usize])))
+    })();
+
+    unsafe { CloseClipboard() };
+    result
 }

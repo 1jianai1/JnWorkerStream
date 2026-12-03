@@ -99,4 +99,10 @@ export interface Backend {
 
   /** 拖入路径后确认文件/目录与扩展名（文件夹不允许拖入）。 */
   pathInfo(path: string): Promise<{ path: string; isDir: boolean; ext: string }>;
+
+  /** 当前进程完整性（High 时 Windows 禁止从资源管理器拖入）。 */
+  appIntegrity(): Promise<{ level: number | null; label: string; elevated: boolean }>;
+
+  /** 读剪贴板里的第一个文件路径（资源管理器 Ctrl+C 后可用）。 */
+  clipboardFilePath(): Promise<string | null>;
 }
