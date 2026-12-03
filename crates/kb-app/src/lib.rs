@@ -1542,6 +1542,77 @@ mod action_dispatch_tests {
         assert!(core.console_tabs().iter().any(|tab| tab.slot == 6));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn console_input_reaches_read_host_and_decodes_chinese() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let script = std::env::temp_dir().join(format!("jnws-readhost-{nanos}.ps1"));
+        std::fs::write(
+            &script,
+            "$x = Read-Host\r\nWrite-Output ('GOT:' + $x)\r\n",
+        )
+        .unwrap();
+
+        let (mut core, _) = core_with_profile("console-input");
+        core.profile_put_key(
+            6,
+            ProfileKey {
+                route: "host".to_string(),
+                action: ProfileAction {
+                    kind: "script".to_string(),
+                    target: script.display().to_string(),
+                    shell: "powershell".to_string(),
+                    timeout_ms: 15_000,
+                    ..ProfileAction::default()
+                },
+                ..ProfileKey::default()
+            },
+        )
+        .unwrap();
+        core.console_attach();
+        core.console_run(6).expect("脚本应启动");
+        // 等 PowerShell 起来并进入 Read-Host。
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        core.console_input(6, "你好").expect("stdin 写入失败");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut text = String::new();
+        let mut closed = false;
+        while std::time::Instant::now() < deadline {
+            for event in core.poll() {
+                if let CoreEvent::Console(payload) = event {
+                    match payload {
+                        ConsoleEventPayload::Output { chunks, .. } => {
+                            for chunk in chunks {
+                                for line in chunk.lines {
+                                    text.push_str(&line.text);
+                                    text.push('\n');
+                                }
+                            }
+                        }
+                        ConsoleEventPayload::Closed { status, .. } => {
+                            assert_eq!(status, "ok");
+                            closed = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if closed {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        core.console_close(6);
+        let _ = std::fs::remove_file(&script);
+        assert!(closed, "脚本未在 10 s 内结束：{text}");
+        assert!(text.contains("GOT:你好"), "stdin 或中文解码不一致：{text}");
+    }
+
     #[test]
     fn console_run_rejects_non_script_action() {
         let (core, _) = core_with_profile("console-not-script");
