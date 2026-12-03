@@ -96,4 +96,7 @@ export interface Backend {
    * `openPath` 传 `folder`；取消返回 `null`。
    */
   pickPath(mode: "file" | "folder", kind?: ActionKind): Promise<string | null>;
+
+  /** 拖入路径后确认文件/目录与扩展名（文件夹不允许拖入）。 */
+  pathInfo(path: string): Promise<{ path: string; isDir: boolean; ext: string }>;
 }

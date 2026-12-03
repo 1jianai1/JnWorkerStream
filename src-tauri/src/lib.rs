@@ -535,6 +535,29 @@ fn pick_path(
     }
 }
 
+/// `path_info`：拖入文件后确认是文件还是目录，并给出小写扩展名。
+#[derive(Debug, serde::Serialize)]
+struct PathInfo {
+    path: String,
+    is_dir: bool,
+    ext: String,
+}
+
+#[tauri::command]
+fn path_info(path: String) -> Result<PathInfo, CommandError> {
+    let metadata = std::fs::metadata(&path)
+        .map_err(|error| CommandError::new("E_IO", format!("读取路径失败：{error}")))?;
+    let ext = std::path::Path::new(&path)
+        .extension()
+        .map(|value| value.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    Ok(PathInfo {
+        path,
+        is_dir: metadata.is_dir(),
+        ext,
+    })
+}
+
 /// 10 ms 轮询核心，把事件按冻结名字 emit 给前端。
 fn spawn_poller(app: tauri::AppHandle) {
     std::thread::Builder::new()
@@ -612,6 +635,7 @@ pub fn run() {
             console_attach,
             console_detach,
             pick_path,
+            path_info,
         ])
         .setup(|app| {
             #[cfg(windows)]

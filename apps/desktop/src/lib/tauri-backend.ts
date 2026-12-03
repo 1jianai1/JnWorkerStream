@@ -867,6 +867,13 @@ export class TauriBackend implements Backend {
   pickPath = async (mode: "file" | "folder", kind?: ActionKind): Promise<string | null> =>
     invoke<string | null>("pick_path", { mode, kind: kind ?? null });
 
+  pathInfo = async (
+    path: string,
+  ): Promise<{ path: string; isDir: boolean; ext: string }> => {
+    const dto = await invoke<{ path: string; is_dir: boolean; ext: string }>("path_info", { path });
+    return { path: dto.path, isDir: dto.is_dir, ext: dto.ext };
+  };
+
   private onConsoleEvent(payload: ConsoleEventDto): void {
     const event = toConsoleEvent(payload);
     if (!event) return;

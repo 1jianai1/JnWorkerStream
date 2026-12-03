@@ -566,6 +566,14 @@ export class MockBackend implements Backend {
     return "C:\\demo\\app.exe";
   };
 
+  pathInfo = async (
+    path: string,
+  ): Promise<{ path: string; isDir: boolean; ext: string }> => {
+    const isDir = !/\.[^\\/]+$/.test(path);
+    const ext = isDir ? "" : path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+    return { path, isDir, ext };
+  };
+
   private emitConsole(event: ConsoleEvent): void {
     for (const listener of this.consoleListeners) listener(event);
   }
