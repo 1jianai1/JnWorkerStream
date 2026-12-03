@@ -1370,6 +1370,34 @@ mod tests {    use super::*;
         assert!(handle.is_some(), "Job Object 创建失败");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn job_object_kills_assigned_child_when_closed() {
+        let job = super::winjob::JobHandle::new().expect("创建 Job 失败");
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn 失败");
+        assert!(job.assign(&child), "AssignProcessToJobObject 失败");
+
+        // 关闭 Job 句柄 = 应用退出/崩溃；子进程应被系统回收。
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if child.try_wait().expect("try_wait 失败").is_some() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("Job 句柄关闭后子进程仍存活");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn decode_line_handles_gbk_and_ansi() {
         // GBK 的「中文」。
