@@ -24,7 +24,7 @@ use kb_protocol::{
     TYPE_KB_EVENT_ACK,
 };
 use kb_transport::{
-    BleCfg, BleTransport, LinkInfo, SidecarLaunch, Transport, TransportCfg, TransportEvent,
+    BleCfg, LinkInfo, LinkTransport, SidecarLaunch, Transport, TransportCfg, TransportEvent, UsbCfg,
 };
 use kb_voice::{
     AsrClient, TextInjector, TranscribeFailure, Transcription, VoicePipeline, VoiceResult,
@@ -368,7 +368,7 @@ impl Default for LinkSnapshot {
         Self {
             revision: 0,
             state: "idle",
-            kind: "ble",
+            kind: "usb",
             address: None,
             mtu: None,
             max_payload: None,
@@ -390,7 +390,7 @@ struct PendingVoice {
 
 /// 应用核心。
 pub struct Core<I: TextInjector = kb_inject::Injector> {
-    transport: BleTransport,
+    transport: LinkTransport,
     parser: FrameParser,
     session: VoiceSession,
     voice: Option<VoicePipeline<I>>,
@@ -425,6 +425,9 @@ pub struct Core<I: TextInjector = kb_inject::Injector> {
     /// 取消令牌：命令层可以在**不拿 Core 锁**的情况下置位，从而打断「连接中」的等待。
     cancel: Arc<AtomicBool>,
     connect_timeout: Duration,
+    /// USB 链路上设备可能仍在 BLE 模式（COM 口已枚举但 CDC 不响应）：
+    /// 首次握手失败时在错误里补一句可操作的提示。
+    usb_hint: bool,
 }
 
 impl<I: TextInjector> Core<I> {
@@ -433,7 +436,7 @@ impl<I: TextInjector> Core<I> {
 
     pub fn new(launch: SidecarLaunch) -> Self {
         Self {
-            transport: BleTransport::new(launch),
+            transport: LinkTransport::new(launch),
             parser: FrameParser::new(MAX_PAYLOAD),
             session: VoiceSession::new(),
             voice: None,
@@ -456,6 +459,7 @@ impl<I: TextInjector> Core<I> {
             last_console_flush: Instant::now(),
             cancel: Arc::new(AtomicBool::new(false)),
             connect_timeout: Self::DEFAULT_CONNECT_TIMEOUT,
+            usb_hint: false,
         }
     }
 
@@ -527,25 +531,53 @@ impl<I: TextInjector> Core<I> {
         &self.link
     }
 
-    /// `link.connect`。
+    /// `link.connect`（kind=ble）。
     ///
     /// 连接最多等 `connect_timeout`（默认 10 s）；期间用户点「终止连接」会把
     /// [`Self::cancel`] 置位，连接返回后立刻清理并回 `E_CANCELLED`。
     pub fn connect_ble(&mut self, cfg: BleCfg) -> Result<LinkInfo, kb_transport::TransportError> {
+        self.connect_with(TransportCfg::Ble(cfg))
+    }
+
+    /// `link.connect`（kind=usb）。
+    ///
+    /// 与 BLE 走同一条握手路径：链路打开后立刻 `INFO → KEYMAP → 20×GET`，
+    /// 之后的宏/行为配置与 `EVENT`/`EVENT_ACK` 与 BLE 完全一致（固件复用同一份协议）。
+    ///
+    /// `cfg` 没有指定端口或过滤条件时按本机键盘的 VID/PID 自动匹配，
+    /// 这样拔插后 COM 口号变化也能重新打开。
+    pub fn connect_usb(&mut self, cfg: UsbCfg) -> Result<LinkInfo, kb_transport::TransportError> {
+        let mut cfg = cfg;
+        if cfg.port.is_none() && !cfg.has_filter() {
+            cfg = UsbCfg::jnkb();
+        }
+        self.connect_with(TransportCfg::Usb(cfg))
+    }
+
+    fn connect_with(
+        &mut self,
+        cfg: TransportCfg,
+    ) -> Result<LinkInfo, kb_transport::TransportError> {
+        let kind = match &cfg {
+            TransportCfg::Usb(_) => "usb",
+            TransportCfg::Ble(_) => "ble",
+        };
         self.cancel.store(false, Ordering::SeqCst);
         self.transport.set_connect_timeout(self.connect_timeout);
         self.bump();
         self.link.state = LinkState::Connecting.as_str();
+        self.link.kind = kind;
         self.link.last_error = None;
+        self.usb_hint = kind == "usb";
 
-        let result = self.transport.open(&TransportCfg::Ble(cfg));
+        let result = self.transport.open(&cfg);
         if self.cancel.swap(false, Ordering::SeqCst) {
             let _ = self.transport.close();
             self.bump();
             self.link = LinkSnapshot {
                 revision: self.revision,
                 state: LinkState::Disconnected.as_str(),
-                kind: "ble",
+                kind,
                 ..LinkSnapshot::default()
             };
             return Err(kb_transport::TransportError::Cancelled);
@@ -569,13 +601,15 @@ impl<I: TextInjector> Core<I> {
 
     /// `link.disconnect`（幂等）。
     pub fn disconnect(&mut self) -> Result<(), kb_transport::TransportError> {
+        let kind = self.link.kind;
         let result = self.transport.close();
         self.bump();
         self.link = LinkSnapshot {
             revision: self.revision,
-            kind: "ble",
+            kind,
             ..LinkSnapshot::default()
         };
+        self.usb_hint = false;
         self.pending_dev_events.extend(self.devcfg.on_link_down());
         result
     }
@@ -609,9 +643,10 @@ impl<I: TextInjector> Core<I> {
                     self.bump();
                     self.link.state = LinkState::Disconnected.as_str();
                     self.link.last_error = detail.clone();
+                    let kind = self.link.kind;
                     events.push(CoreEvent::LinkState(LinkSnapshot {
                         revision: self.revision,
-                        kind: "ble",
+                        kind,
                         ..self.link.clone()
                     }));
                     let dev = self.devcfg.on_link_down();
@@ -623,18 +658,20 @@ impl<I: TextInjector> Core<I> {
                     self.link.state = LinkState::Reconnecting.as_str();
                     self.link.reconnect_attempt = Some(attempt);
                     self.link.next_retry_ms = Some(delay_ms);
+                    let kind = self.link.kind;
                     events.push(CoreEvent::LinkState(LinkSnapshot {
                         revision: self.revision,
-                        kind: "ble",
+                        kind,
                         ..self.link.clone()
                     }));
                 }
                 TransportEvent::Reconnected { link } => {
                     self.bump();
                     self.apply_link(&link);
+                    let kind = self.link.kind;
                     events.push(CoreEvent::LinkState(LinkSnapshot {
                         revision: self.revision,
-                        kind: "ble",
+                        kind,
                         ..self.link.clone()
                     }));
                     // 重连后先重新拉取设备配置，避免拿旧镜像覆盖。
@@ -992,6 +1029,10 @@ impl<I: TextInjector> Core<I> {
                     events.extend(self.adopt_device_profile(cfg_seq, &slots));
                 }
                 DevEvent::State => {
+                    if self.devcfg.is_online() {
+                        // 握手成功：不用再提示「设备可能还在 BLE 模式」。
+                        self.usb_hint = false;
+                    }
                     let revision = self.bump();
                     let mut keys = self.devcfg.snapshot();
                     keys.revision = revision;
@@ -999,6 +1040,14 @@ impl<I: TextInjector> Core<I> {
                 }
                 DevEvent::Error(message) => {
                     let revision = self.bump();
+                    let message = if self.usb_hint {
+                        format!(
+                            "{message}（USB 链路：COM 口已打开但设备未响应自定义帧，\
+                             请确认 HID_MODE(PA40) 已拨到 USB 后重新连接）"
+                        )
+                    } else {
+                        message
+                    };
                     events.push(CoreEvent::Error { revision, message });
                 }
                 DevEvent::Action {

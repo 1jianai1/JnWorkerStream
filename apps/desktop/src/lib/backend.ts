@@ -9,6 +9,7 @@ import type {
   InjectMode,
   KeyConfig,
   KeyPressEvent,
+  UsbPortInfo,
 } from "./types";
 
 export interface ConfigIssue {
@@ -35,6 +36,8 @@ export interface Backend {
   getState(): AppState;
   getConfigIssue(): ConfigIssue;
   connect(): Promise<void>;
+  /** 枚举本机 COM 口（`usb.list_ports`），用于 USB 设备选择。 */
+  listPorts(): Promise<UsbPortInfo[]>;
   /** 连接中（`link.state === "connecting"`）时终止本次连接。 */
   cancelConnect(): Promise<void>;
   disconnect(): Promise<void>;

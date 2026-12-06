@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use kb_app::{ConsoleReadDto, ConsoleTabDto, Core, KeyConfigInput, KeysSnapshot, Profile, ProfileKey, Snapshot};
 use kb_profile::ProfileStore;
-use kb_transport::{BleCfg, TransportError};
+use kb_transport::{BleCfg, TransportError, UsbCfg};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
@@ -95,29 +95,120 @@ fn app_ping() -> serde_json::Value {
     serde_json::json!({ "pong": true, "ts_ms": now_ms() })
 }
 
-/// `link.connect`：BLE 参数逐字段传入（`kb_transport::BleCfg` 不带 serde 依赖）。
+/// `link.connect` 的 USB 参数（`docs/interfaces.md` §2.2 `UsbCfg`）。
+#[derive(Debug, Default, serde::Deserialize)]
+struct UsbCfgDto {
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default)]
+    vid: Option<u16>,
+    #[serde(default)]
+    pid: Option<u16>,
+    #[serde(default)]
+    serial_number: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+impl UsbCfgDto {
+    fn into_cfg(self) -> UsbCfg {
+        UsbCfg {
+            port: self.port.filter(|port| !port.trim().is_empty()),
+            vid: self.vid.filter(|value| *value != 0),
+            pid: self.pid.filter(|value| *value != 0),
+            serial_number: self.serial_number.filter(|value| !value.trim().is_empty()),
+            description: self.description.filter(|value| !value.trim().is_empty()),
+        }
+    }
+}
+
+/// `link.connect` 的 BLE 参数（`docs/interfaces.md` §2.2 `BleCfg`）。
+#[derive(Debug, Default, serde::Deserialize)]
+struct BleCfgDto {
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    paired_only: Option<bool>,
+    #[serde(default)]
+    scan_timeout_ms: Option<u32>,
+}
+
+impl BleCfgDto {
+    fn into_cfg(self) -> BleCfg {
+        BleCfg {
+            address: self.address.filter(|value| !value.trim().is_empty()),
+            name: self.name.filter(|value| !value.trim().is_empty()),
+            paired_only: self.paired_only.unwrap_or(true),
+            scan_timeout_ms: self.scan_timeout_ms.unwrap_or(6_000),
+        }
+    }
+}
+
+/// `usb.list_ports`：按 `device` 排序的 COM 口列表（含 VID/PID，便于前端标出本机键盘）。
 ///
-/// 用 `async` + `spawn_blocking`：连接是阻塞调用（最长 `Core::DEFAULT_CONNECT_TIMEOUT` = 10 s），
-/// 放在主线程会把整个 WebView 卡住（点击无响应）。同步命令在 Tauri 里默认跑在主线程。
+/// SetupAPI 枚举要跑几十毫秒，放到 `spawn_blocking`，避免同步命令卡住 WebView。
+#[tauri::command]
+async fn usb_list_ports() -> Result<Vec<serde_json::Value>, CommandError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let ports = kb_transport::list_ports()?;
+        Ok(ports
+            .iter()
+            .map(|port| {
+                serde_json::json!({
+                    "device": port.device,
+                    "description": port.description,
+                    "vid": port.vid,
+                    "pid": port.pid,
+                    "serial_number": port.serial_number,
+                })
+            })
+            .collect())
+    })
+    .await
+    .map_err(|error| CommandError::new("E_IO", format!("枚举线程异常：{error}")))?
+}
+
+/// `link.connect`：按 `kind` 选择 USB CDC 或 BLE，参数逐字段转成 `kb_transport` 类型。
+///
+/// 用 `async` + `spawn_blocking`：连接是阻塞调用（BLE 最长 `Core::DEFAULT_CONNECT_TIMEOUT` = 10 s，
+/// USB 打开端口是毫秒级），放在主线程会把整个 WebView 卡住（点击无响应）。
+/// 同步命令在 Tauri 里默认跑在主线程。
 #[tauri::command]
 async fn link_connect(
-    address: Option<String>,
-    name: Option<String>,
-    paired_only: Option<bool>,
-    scan_timeout_ms: Option<u32>,
+    kind: Option<String>,
+    usb: Option<UsbCfgDto>,
+    ble: Option<BleCfgDto>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, CommandError> {
-    let cfg = BleCfg {
-        address,
-        name,
-        paired_only: paired_only.unwrap_or(true),
-        scan_timeout_ms: scan_timeout_ms.unwrap_or(6_000),
+    let kind = match kind.as_deref() {
+        Some("usb") => "usb",
+        Some("ble") => "ble",
+        Some(other) => {
+            return Err(CommandError::new(
+                "E_INVALID_ARG",
+                format!("kind 只能是 usb 或 ble，收到 {other}"),
+            ))
+        }
+        None if usb.is_some() => "usb",
+        None if ble.is_some() => "ble",
+        None => return Err(CommandError::new("E_INVALID_ARG", "缺少 kind（usb | ble）")),
     };
+    let usb = usb.unwrap_or_default().into_cfg();
+    let ble = ble.unwrap_or_default().into_cfg();
+    let use_usb = kind == "usb";
+
     let handle = app.clone();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
         let mut core = state.core.lock().map_err(|_| CommandError::lock())?;
-        core.connect_ble(cfg)
+        let result = if use_usb {
+            core.connect_usb(usb)
+        } else {
+            core.connect_ble(ble)
+        };
+        result
             .map(|link| {
                 serde_json::json!({
                     "kind": link.kind.as_str(),
@@ -654,6 +745,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_snapshot,
             app_ping,
+            usb_list_ports,
             link_connect,
             link_disconnect,
             link_reconnect_policy,

@@ -154,11 +154,26 @@ fn wait_disconnect(
 }
 
 #[test]
-fn mtu_and_payload_budget_match_adr_011() {
+fn mtu_and_payload_budget_match_firmware() {
     let transport = UsbTransport::new();
     assert_eq!(transport.kind(), TransportKind::Usb);
-    assert_eq!(transport.max_payload(), 1013);
-    assert_eq!(MTU_USB, 1024);
+    assert_eq!(transport.max_payload(), 236);
+    assert_eq!(MTU_USB, 247);
+}
+
+/// 固件单帧上限 247 B：超过时在主机侧就拒绝，不把坏帧写进 CDC。
+#[test]
+fn oversized_frame_is_rejected_before_write() {
+    let mut transport = UsbTransport::new();
+    // 237 B payload → 整帧 248 B，超过固件 247 B 预算。
+    let raw = build_frame(TYPE_TEST_DATA, 0, 1, &[0u8; MAX_PAYLOAD_USB + 1]).expect("组帧");
+    assert_eq!(
+        transport.write_frame(&raw),
+        Err(TransportError::PayloadTooLarge {
+            len: raw.len(),
+            max: MTU_USB as usize,
+        })
+    );
 }
 
 #[test]
@@ -281,7 +296,7 @@ fn reopen_increments_reconnects() {
     assert_eq!(transport.stats().reconnects, 1);
     let link = transport.link().expect("链路信息");
     assert_eq!(link.address, "COM_TEST");
-    assert_eq!(link.max_payload, 1013);
+    assert_eq!(link.max_payload, 236);
 }
 
 #[test]

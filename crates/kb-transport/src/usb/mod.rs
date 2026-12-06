@@ -127,7 +127,16 @@ impl UsbTransport {
     }
 
     /// 写入完整帧字节。
+    ///
+    /// 单帧超过 [`MTU_USB`]（247 B）时设备会当坏帧丢弃，这里先拒绝，
+    /// 与 BLE 的 `E_PAYLOAD_TOO_LARGE` 保持同一语义。
     pub fn write_frame(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        if frame.len() > MTU_USB as usize {
+            return Err(TransportError::PayloadTooLarge {
+                len: frame.len(),
+                max: MTU_USB as usize,
+            });
+        }
         if !self.is_connected() {
             return Err(TransportError::NotConnected);
         }

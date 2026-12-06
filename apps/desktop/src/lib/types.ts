@@ -5,6 +5,19 @@ export type { Locale };
 export type LinkState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 export type TransportKind = "usb" | "ble";
 
+/** `usb.list_ports` 返回的 COM 口（`docs/interfaces.md` §2.2）。 */
+export interface UsbPortInfo {
+  device: string;
+  description: string;
+  vid?: number;
+  pid?: number;
+  serial_number?: string;
+}
+
+/** 本机键盘的 USB VID/PID（与固件一致，用于把自动匹配项标出来）。 */
+export const JNKB_USB_VID = 0x38f4;
+export const JNKB_USB_PID = 0x0001;
+
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 export type LogDomain = "link" | "frame" | "data" | "voice" | "stat" | "echo" | "rec" | "app" | "key";
 
@@ -223,7 +236,7 @@ export interface AppSettings {
   link: {
     kind: TransportKind;
     auto_reconnect: boolean;
-    usb: { device: string };
+    usb: { port: string; vid?: number; pid?: number; serial_number?: string; description?: string };
     ble: { name: string; paired_only: boolean };
   };
   audio: {

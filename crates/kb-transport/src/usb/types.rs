@@ -11,6 +11,15 @@ pub struct UsbCfg {
 }
 
 impl UsbCfg {
+    /// 本项目键盘的默认过滤条件：按 VID/PID 自动匹配，插拔后 COM 口号变了也能找到。
+    pub fn jnkb() -> Self {
+        Self {
+            vid: Some(crate::DEVICE_VID),
+            pid: Some(crate::DEVICE_PID),
+            ..Self::default()
+        }
+    }
+
     /// 是否设置了 `port` 之外的过滤条件。
     pub fn has_filter(&self) -> bool {
         self.vid.is_some()

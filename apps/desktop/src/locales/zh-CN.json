@@ -118,6 +118,11 @@
       "sim": "模拟",
       "usb": "USB CDC",
       "usbDevice": "USB 设备",
+      "usbAuto": "自动匹配（38F4:0001）",
+      "usbMissing": "{device}（未找到）",
+      "usbRefresh": "刷新端口",
+      "usbOurDevice": "本机键盘",
+      "usbEmpty": "没有枚举到 COM 口。请先插上 USB，确认设备管理器里出现「USB 串行设备」。",
       "network": "TCP/UDP",
       "g24": "2.4G",
       "port": "串口",
@@ -134,8 +139,9 @@
       "simulateLoss": "模拟断连",
       "connecting": "正在连接…",
       "hintDisconnected": "选择传输方式后点击连接。模拟链路可用于验证界面与统计。",
-      "hintUsb": "USB CDC 通过设备枚举连接；P1 仅演示状态与统计，不打开真实端口。",
+      "hintUsb": "USB CDC 走 COM 口（8N1、无流控）。宏/行为配置与按键事件和 BLE 是同一套帧；除非同时插了多台设备，否则保持「自动匹配」即可。",
       "hintBle": "BLE 连接 10 s 未成功会自动结束；也可以点「终止连接」。",
+      "hintUsbReconnect": "USB 拔线后不会自动重连：把线插回后点「连接」即可（按 VID/PID 重新找 COM 口）。",
       "hintSim": "模拟链路按 20 Hz 生成递增载荷，用于回归与截图。"
     },
     "banner": {

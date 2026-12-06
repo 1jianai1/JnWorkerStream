@@ -14,20 +14,30 @@ pub mod ble;
 mod counters;
 pub mod error;
 mod event_queue;
+mod link;
 pub mod platform;
 pub mod reconnect;
 pub mod usb;
 
 pub use ble::{BleDeviceInfo, BleTransport, ReconnectStatus, SidecarLaunch};
 pub use error::TransportError;
+pub use link::LinkTransport;
 pub use platform::open_port;
 pub use reconnect::ReconnectPolicy;
 pub use usb::{list_ports, UsbCfg, UsbPortInfo, UsbTransport};
 
-/// USB CDC 的逻辑 MTU（`docs/interfaces.md` §3.3）。
-pub const MTU_USB: u32 = 1024;
-/// USB CDC 单帧 payload 上限：`1024 - 11`。
-pub const MAX_PAYLOAD_USB: usize = kb_protocol::MAX_PAYLOAD - kb_protocol::OVERHEAD;
+/// 本项目键盘的 USB VID（固件 `USB_CDC上位机接口协议.md` §1.1）。
+pub const DEVICE_VID: u16 = 0x38F4;
+/// 本项目键盘的 USB PID。
+pub const DEVICE_PID: u16 = 0x0001;
+
+/// USB CDC 的单帧预算（整帧 247 B，payload 236 B）。
+///
+/// 固件 `LINK_MAX_MTU` 与 BLE 单帧上限一致（ADR-011 附注，2026-12-06 复核）：
+/// 超过 247 B 的整帧会被设备当坏帧丢弃。
+pub const MTU_USB: u32 = 247;
+/// USB CDC 单帧 payload 上限：`247 - 11`。
+pub const MAX_PAYLOAD_USB: usize = MTU_USB as usize - kb_protocol::OVERHEAD;
 
 /// 链路种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,14 +1,16 @@
+import { useEffect, useState } from "react";
+
 import { useAppState } from "../../lib/store";
 import { backend } from "../../lib/ipc";
 import { useI18n } from "../../lib/i18n";
 import { useToast } from "../../lib/toast";
-import { Banner, Button, Card, EmptyState, Field, PageHeader, Progress, Segmented, StatCard, Switch } from "../../components/primitives";
+import { Banner, Button, Card, EmptyState, Field, IconButton, PageHeader, Progress, Segmented, StatCard, Switch } from "../../components/primitives";
 import { LogMessage } from "../../components/LogMessage";
 import { SplitHandle, useResizablePanel } from "../../components/ResizablePanel";
 import { LinkStatePill } from "../../app/LinkStatePill";
 import { formatBytes, formatDuration, formatLogTime, formatNumber, formatRate, formatUptime } from "../../lib/format";
 import { LOG_TONE } from "../../lib/status";
-import type { LogEntry, TransportKind } from "../../lib/types";
+import { JNKB_USB_PID, JNKB_USB_VID, type LogEntry, type TransportKind, type UsbPortInfo } from "../../lib/types";
 
 const transportOptions = [
   { value: "usb" as const, labelKey: "link.control.usb" },
@@ -31,6 +33,8 @@ export function LinkPage() {
   const error = link.state === "error";
   const reconnecting = link.state === "reconnecting";
   const kind = state.settings.link.kind;
+  const [ports, setPorts] = useState<UsbPortInfo[]>([]);
+  const [portsError, setPortsError] = useState<string | null>(null);
   const controlPanel = useResizablePanel({
     storageKey: "linkControl",
     initial: 320,
@@ -42,6 +46,45 @@ export function LinkPage() {
   const queuePercent = Math.round((state.queue.frame_depth / state.queue.frame_capacity) * 100);
   const logPercent = Math.round((state.queue.log_depth / state.queue.log_capacity) * 100);
   const recent = [...state.logs].slice(-8).reverse();
+
+  const refreshPorts = async () => {
+    try {
+      setPorts(await backend.listPorts());
+      setPortsError(null);
+    } catch (cause) {
+      setPortsError(String(cause));
+    }
+  };
+
+  useEffect(() => {
+    if (kind !== "usb") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await backend.listPorts();
+        if (!cancelled) {
+          setPorts(list);
+          setPortsError(null);
+        }
+      } catch (cause) {
+        if (!cancelled) setPortsError(String(cause));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [kind]);
+
+  /** `usb.list_ports` 的展示文本：`COM3 · USB 串行设备 (COM3)`，本机键盘会额外标注。 */
+  const portLabel = (port: UsbPortInfo): string => {
+    const base = port.description ? `${port.device} · ${port.description}` : port.device;
+    return port.vid === JNKB_USB_VID && port.pid === JNKB_USB_PID
+      ? `${base} · ${t("link.control.usbOurDevice")}`
+      : base;
+  };
+
+  const selectedPort = state.settings.link.usb.port;
+  const selectedMissing = selectedPort.length > 0 && !ports.some((port) => port.device === selectedPort);
 
   const changeKind = async (next: TransportKind) => {
     await backend.updateSettings({ link: { kind: next } });
@@ -83,20 +126,39 @@ export function LinkPage() {
               {kind === "usb" ? (
                 <>
                   <Field label={t("link.control.usbDevice")} htmlFor="usb-device">
-                    <select
-                      id="usb-device"
-                      className="select"
-                      value={state.settings.link.usb.device}
-                      disabled={connected || connecting}
-                      onChange={(event) =>
-                        void backend.updateSettings({ link: { usb: { device: event.target.value } } })
-                      }
-                    >
-                      <option value="USB CDC · COM3">{t("mock.usbDevice.dev1")}</option>
-                      <option value="USB CDC · COM4">{t("mock.usbDevice.dev2")}</option>
-                      <option value="USB CDC · COM5">{t("mock.usbDevice.dev3")}</option>
-                    </select>
+                    <span className="row" style={{ gap: 8 }}>
+                      <select
+                        id="usb-device"
+                        className="select"
+                        style={{ flex: 1, minWidth: 0 }}
+                        value={selectedPort}
+                        disabled={connected || connecting}
+                        onChange={(event) =>
+                          void backend.updateSettings({ link: { usb: { port: event.target.value } } })
+                        }
+                      >
+                        <option value="">{t("link.control.usbAuto")}</option>
+                        {selectedMissing ? (
+                          <option value={selectedPort}>{t("link.control.usbMissing", { device: selectedPort })}</option>
+                        ) : null}
+                        {ports.map((port) => (
+                          <option key={port.device} value={port.device}>
+                            {portLabel(port)}
+                          </option>
+                        ))}
+                      </select>
+                      <IconButton
+                        icon="refresh"
+                        label={t("link.control.usbRefresh")}
+                        disabled={connected || connecting}
+                        onClick={() => void refreshPorts()}
+                      />
+                    </span>
                   </Field>
+                  {portsError ? <p className="field__hint">{portsError}</p> : null}
+                  {!portsError && ports.length === 0 ? (
+                    <p className="field__hint">{t("link.control.usbEmpty")}</p>
+                  ) : null}
                 </>
               ) : null}
 
@@ -120,7 +182,9 @@ export function LinkPage() {
                 checked={state.settings.link.auto_reconnect}
                 onChange={(checked) => void backend.updateSettings({ link: { auto_reconnect: checked } })}
                 label={t("link.control.autoReconnect")}
+                disabled={kind === "usb"}
               />
+              {kind === "usb" ? <p className="field__hint">{t("link.control.hintUsbReconnect")}</p> : null}
 
               <div className="stack stack--tight">
                 {connected ? (

@@ -15,7 +15,7 @@ use kb_inject::{
     InjectionPhase,
 };
 use kb_protocol::{build_frame, AUDIO_FMT_ADPCM, TYPE_AUDIO_CTL, TYPE_AUDIO_DATA};
-use kb_transport::SidecarLaunch;
+use kb_transport::{SidecarLaunch, UsbCfg};
 use kb_voice::{AsrClient, AsrLaunch, TextInjector};
 
 fn python() -> String {
@@ -121,6 +121,26 @@ fn link_state_starts_idle() {
     assert_eq!(snapshot.voice.segments, 0);
     assert!(!snapshot.voice.enabled);
     assert!(!snapshot.voice.pending);
+}
+
+/// USB 连接失败要落到 `link.error`，并把 `kind` 记为 `usb`（UI 据此显示 USB 而不是 BLE）。
+#[cfg(windows)]
+#[test]
+fn connect_usb_missing_port_reports_error_with_usb_kind() {
+    let mut core = core();
+    let error = core
+        .connect_usb(UsbCfg {
+            port: Some("COM199".to_string()),
+            ..UsbCfg::default()
+        })
+        .expect_err("COM199 不应存在");
+    assert_eq!(error.code(), "E_PORT_NOT_FOUND", "{error}");
+
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.link.state, LinkState::Error.as_str());
+    assert_eq!(snapshot.link.kind, "usb");
+    assert!(snapshot.link.last_error.is_some());
+    assert!(!snapshot.keys.link_up, "连接失败不能把设备配置层标成已连接");
 }
 
 /// F12：启用语音要几十秒，快照必须能区分「没启用」和「正在启动」，

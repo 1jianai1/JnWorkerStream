@@ -118,6 +118,11 @@
       "sim": "Simulator",
       "usb": "USB CDC",
       "usbDevice": "USB device",
+      "usbAuto": "Auto match (38F4:0001)",
+      "usbMissing": "{device} (not found)",
+      "usbRefresh": "Refresh ports",
+      "usbOurDevice": "JNKB keyboard",
+      "usbEmpty": "No COM port found. Plug in USB and check that Windows shows a USB serial device.",
       "network": "TCP/UDP",
       "g24": "2.4G",
       "port": "Port",
@@ -134,8 +139,9 @@
       "simulateLoss": "Simulate link loss",
       "connecting": "Connecting…",
       "hintDisconnected": "Pick a transport and connect. The simulator is useful for validating the UI and statistics.",
-      "hintUsb": "USB CDC connects through device enumeration; P1 only demonstrates state and statistics and never opens a real port.",
+      "hintUsb": "USB CDC uses the COM port (8N1, no flow control). Macro/behavior config and key events use the same frames as BLE; leave “Auto match” unless several devices are plugged in.",
       "hintBle": "BLE gives up automatically after 10 s; you can also press “Cancel connect”.",
+      "hintUsbReconnect": "USB does not auto-reconnect: plug the cable back in and press “Connect” (the port is matched again by VID/PID).",
       "hintSim": "The simulator generates increasing payloads at 20 Hz for regression and screenshots."
     },
     "banner": {

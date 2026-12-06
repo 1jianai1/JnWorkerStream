@@ -15,6 +15,7 @@ import type {
   LogEntry,
   LogLevel,
   TransportKind,
+  UsbPortInfo,
 } from "../lib/types";
 import {
   DEFAULT_SETTINGS,
@@ -26,13 +27,14 @@ import {
   type Scenario,
 } from "./seed";
 
-function kindAddress(kind: TransportKind): string {
-  return kind === "ble" ? "SF32" : "USB CDC · COM3";
+function kindAddress(kind: TransportKind, usbPort?: string): string {
+  if (kind === "ble") return "SF32";
+  return usbPort && usbPort.length > 0 ? usbPort : "USB CDC · 自动匹配";
 }
 
 function kindMtu(kind: TransportKind): { mtu: number; max_payload: number } {
   if (kind === "ble") return { mtu: 247, max_payload: 233 };
-  return { mtu: 1024, max_payload: 1013 };
+  return { mtu: 247, max_payload: 236 };
 }
 
 const MOCK_RATE_HZ = 20;
@@ -149,7 +151,7 @@ export class MockBackend implements Backend {
   private establish(countReconnect: boolean): void {
     const kind = this.state.settings.link.kind;
     const { mtu, max_payload } = kindMtu(kind);
-    const address = kindAddress(kind);
+    const address = kindAddress(kind, this.state.settings.link.usb.port);
     const reconnects = this.state.transport.reconnects + (countReconnect ? 1 : 0);
     this.commit({
       link: {
@@ -169,10 +171,16 @@ export class MockBackend implements Backend {
     this.addLog("info", "echo", "mock.log.echo", { seq: 0 });
   }
 
+  listPorts = async (): Promise<UsbPortInfo[]> => [
+    { device: "COM3", description: "USB 串行设备 (COM3)", vid: 0x38f4, pid: 0x0001 },
+    { device: "COM4", description: "USB 串行设备 (COM4)", vid: 0x38f4, pid: 0x0001 },
+    { device: "COM5", description: "蓝牙串行端口 (COM5)" },
+  ];
+
   connect = async (): Promise<void> => {
     if (this.state.link.state === "connected" || this.state.link.state === "connecting") return;
     const kind = this.state.settings.link.kind;
-    const address = kindAddress(kind);
+    const address = kindAddress(kind, this.state.settings.link.usb.port);
     this.commit({ link: { state: "connecting", kind, address } });
     this.addLog("info", "link", "mock.log.linkConnecting", { kind, address });
     this.connectTimer = window.setTimeout(() => this.establish(false), 800);

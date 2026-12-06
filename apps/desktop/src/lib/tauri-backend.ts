@@ -23,6 +23,7 @@ import type {
   LogLevel,
   ProfileDto,
   ProfileUpdatedDto,
+  UsbPortInfo,
   VoicePhase,
 } from "./types";
 import { emptyKeyConfig } from "./keypad";
@@ -584,21 +585,23 @@ export class TauriBackend implements Backend {
 
   connect = async (): Promise<void> => {
     const kind = this.state.settings.link.kind;
-    if (kind !== "ble") {
-      this.commit({
-        link: { ...this.state.link, state: "error", last_error: "E_NOT_IMPLEMENTED" },
-      });
-      this.addLog("error", "link", "当前只实现了 BLE，USB 连接待 P2a 真机验证");
-      return;
-    }
     this.commit({ link: { ...this.state.link, state: "connecting", kind } });
     try {
-      await invoke("link_connect", {
-        address: null,
-        name: this.state.settings.link.ble.name,
-        pairedOnly: this.state.settings.link.ble.paired_only,
-        scanTimeoutMs: 6000,
-      });
+      if (kind === "usb") {
+        await invoke("link_connect", {
+          kind: "usb",
+          usb: { port: this.state.settings.link.usb.port || null },
+        });
+      } else {
+        await invoke("link_connect", {
+          kind: "ble",
+          ble: {
+            name: this.state.settings.link.ble.name,
+            paired_only: this.state.settings.link.ble.paired_only,
+            scan_timeout_ms: 6000,
+          },
+        });
+      }
       await this.refresh();
     } catch (error) {
       const detail = commandError(error);
@@ -612,6 +615,10 @@ export class TauriBackend implements Backend {
       });
       this.addLog("error", "link", `连接失败：${detail}`);
     }
+  };
+
+  listPorts = async (): Promise<UsbPortInfo[]> => {
+    return invoke<UsbPortInfo[]>("usb_list_ports");
   };
 
   cancelConnect = async (): Promise<void> => {

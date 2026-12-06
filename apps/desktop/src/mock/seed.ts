@@ -327,8 +327,8 @@ export function buildInitialState(scenario: Scenario): { state: AppState; issue:
       state: "connected",
       kind,
       address: kind === "ble" ? "SF32" : "USB CDC · COM3",
-      mtu: kind === "ble" ? 247 : 1024,
-      max_payload: kind === "ble" ? 233 : 1013,
+      mtu: 247,
+      max_payload: kind === "ble" ? 233 : 236,
       opened_at_ms: Date.now() - 12 * 60 * 1000,
     };
   } else if (scenario === "reconnecting") {

@@ -9,7 +9,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   link: {
     kind: "usb",
     auto_reconnect: true,
-    usb: { device: "USB CDC · COM3" },
+    usb: { port: "" },
     ble: { name: "SF32", paired_only: true },
   },
   audio: {
